@@ -1,7 +1,7 @@
 //! スマートフォン向けの画面とタッチ操作
 //!
 //! 画面が小さいとき（ブラウザ側が「詰めた画面」を指示したとき）は、UI を約 1000×470 に収めて文字を大きくする。
-//! 縦に収まらない一覧（外交・交易・史記・ヘルプ・記録・英霊）は、高さ 720 の仮の画面に描いて指でなぞってスクロールする。
+//! 縦に収まらない一覧（外交・交易・史記・ヘルプ・記録・将軍）は、高さ 720 の仮の画面に描いて指でなぞってスクロールする。
 
 use super::*;
 
@@ -13,14 +13,14 @@ pub(super) const TOP_H_COMPACT: f32 = 50.0;
 impl Game {
     /// 一覧の画面を開いているか
     pub(super) fn overlay_open(&self) -> bool {
-        self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_summon || self.show_save
+        self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_generals || self.show_save
     }
 
     /// いま開いている一覧の種類（変わったらスクロールを戻す）
     pub(super) fn overlay_key(&self) -> u8 {
         if self.show_save {
             6
-        } else if self.show_summon {
+        } else if self.show_generals {
             5
         } else if self.show_market {
             4
@@ -151,7 +151,7 @@ impl Game {
                 self.gfx.draw_bitmap(ic, x + 2.0, MID - 12.0, x + 26.0, MID + 12.0);
             }
             self.gfx.text_shadow(&s, x + 27.0, MID - 10.0, 48.0, 22.0, Font::Normal, [0.95, 0.92, 0.85, 1.0]);
-            let tip = if act == Act::SelectAllWorkers { t!("民全体を選ぶ", "Select all workers", "选择全部民") } else { t!("全軍を選ぶ", "Select all soldiers", "选择全军") };
+            let tip = if act == Act::SelectAllWorkers { t!("民全体を選ぶ", "Select all workers", "选择全部民") } else { t!("直轄軍を選ぶ", "Select the direct army", "选择直辖军") };
             self.buttons.push(Button { x0: x, y0: 0.0, x1: x + 76.0, y1: H, label: String::new(), key: 0, enabled: true, act, tip: tip.to_string() });
             x += 80.0;
         }
@@ -167,6 +167,7 @@ impl Game {
         // 右側：一時停止・速度・各画面
         let bw = 60.0;
         let menu = [
+            (t!("将軍", "Generals", "将领"), Act::Generals),
             (t!("交易", "Trade", "贸易"), Act::Market),
             (t!("外交", "Diplo", "外交"), Act::Diplo),
             (t!("記録", "Save", "存档"), Act::SaveMenu),
@@ -210,19 +211,19 @@ impl Game {
         let (w, h) = (self.gfx.width as f32, self.gfx.height as f32);
         let (x0, x1) = (px + 20.0, w - 20.0);
         let gap = 4.0;
-        // 1段目：続きから・英霊モード・チュートリアル
+        // 1段目：続きから・テングリ抗戦・チュートリアル
         let ya = h - 94.0;
         let cw = (x1 - x0 - gap * 2.0) / 3.0;
-        let hl = if self.heroic_opt { t!("英霊：オン", "Spirits: On", "英灵：开") } else { t!("英霊：オフ", "Spirits: Off", "英灵：关") };
+        let hl = if self.tengri_resistance_opt { t!("抗戦：オン", "Resistance: On", "抗击腾格里：开") } else { t!("抗戦：オフ", "Resistance: Off", "抗击腾格里：关") };
         let row = [
             (t!("続きから", "Continue", "继续"), Act::SaveMenu, t!("記録した対局を再開する。書き出したファイルからも読み込める", "Resume a saved game. Exported files can be loaded too", "继续已保存的对局。也可读取导出的文件")),
-            (hl, Act::ToggleHeroic, t!("英霊モード：民を生贄にしてモンゴル帝国期の将軍・帝王の英霊を呼べる（一国に一体）", "Heroic Spirits mode: sacrifice workers to summon spirits of the generals and rulers of the Mongol age (one per state)", "英灵模式：以民为祭品召唤蒙古帝国时代将领与帝王的英灵（每国一位）")),
+            (hl, Act::ToggleTengriResistance, t!("将軍に委任した部隊が天の兵に対抗できる。降臨10年後の版図が天のモンゴルより広ければ勝利。", "Troops under a general can fight Heaven’s soldiers. Hold more territory than Heaven’s Mongols ten years after the Descent to win.", "将领率领的部队可以对抗天兵。降临十年后版图大于天之蒙古即可获胜。")),
             (t!("チュートリアル", "Tutorial", "教程"), Act::Tutorial, t!("モンゴルの君主として、操作と遊び方を1段ずつ学ぶ", "Learn the controls and the game step by step as ruler of the Mongols", "以蒙古君主身份逐步学习操作与玩法")),
         ];
         for (k, (lbl, act, tip)) in row.into_iter().enumerate() {
             let bx = x0 + k as f32 * (cw + gap);
             self.add_button(bx, ya, bx + cw, ya + 42.0, lbl, "", 0, true, act, tip);
-            if act == Act::ToggleHeroic && self.heroic_opt {
+            if act == Act::ToggleTengriResistance && self.tengri_resistance_opt {
                 self.gfx.stroke_round(bx, ya, bx + cw, ya + 42.0, 3.0, 2.0, [1.0, 0.85, 0.4, 1.0]);
             }
         }

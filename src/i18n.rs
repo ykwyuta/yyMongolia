@@ -1,6 +1,6 @@
 //! データの訳（日本語 → 英語・中国語）。tools/gendata.py が生成する
 //!
-//! 国名・国の説明・君主家・人物・史実の出来事・国の特徴・兵種・英霊・部族・遠方の道・チュートリアル。
+//! 国名・国の説明・君主家・人物・史実の出来事・国の特徴・兵種・将軍・部族・遠方の道・チュートリアル。
 //! キーはデータに書かれた日本語そのもの。`lang::tx` が引く。
 
 pub const DICT: &[(&str, &str, &str)] = &[
@@ -789,10 +789,10 @@ mod tests {
             need(u.name);
             need(u.desc);
         }
-        for h in HEROES {
-            need(h.name);
-            need(h.era);
-            need(h.desc);
+        for general in GENERALS {
+            need(general.name);
+            need(general.origin);
+            need(general.bio);
         }
         for t in TRIBES {
             need(t.name);

@@ -42,8 +42,8 @@ impl Game {
         let n = &self.world.nations[self.world.player];
         let era = if self.world.era == Era::Rise { t!("群雄割拠", "Rival Powers", "群雄割据") } else { t!("大モンゴル国", "Great Mongol State", "大蒙古国") };
         let mut s = tf!("{}　{}年（{}）　城邑{}", "{}  AD {} ({})  {} cities", "{}　{}年（{}）　城邑{}", crate::lang::tx(n.name), self.world.year_ad(), era, n.cities);
-        if self.world.heroic {
-            s.push_str(t!("　英霊", "  Spirits", "　英灵"));
+        if self.world.tengri_resistance {
+            s.push_str(t!("　テングリ抗戦", "  Tengri resistance", "　抗击腾格里"));
         }
         if self.world.descent.is_some() {
             s.push_str(t!("　テングリ降臨", "  Descent", "　腾格里降临"));
@@ -61,7 +61,7 @@ impl Game {
         w.usize(NATIONS.len());
         w.usize(HISTORY.len());
         w.usize(TRIBES.len());
-        w.usize(HEROES.len());
+        w.usize(GENERALS.len());
         w.u32(self.seed);
         // 画面の状態
         w.f32(self.cam.x);
@@ -91,10 +91,10 @@ impl Game {
             return Err(t!("モンゴル帝国の記録ではない", "This is not a Mongol Empire save", "这不是蒙古帝国的存档").into());
         }
         let ver = r.u32()?;
-        if ver != SAVE_VERSION {
+        if !(1..=SAVE_VERSION).contains(&ver) {
             return Err(tf!("記録の形式が違う（記録は第{}版、このゲームは第{}版）", "Different save format (the save is version {}, this game is version {})", "存档格式不同（存档为第{}版，本游戏为第{}版）", ver, SAVE_VERSION));
         }
-        let dims = [MAP_W, MAP_H, NATIONS.len(), HISTORY.len(), TRIBES.len(), HEROES.len()];
+        let dims = [MAP_W, MAP_H, NATIONS.len(), HISTORY.len(), TRIBES.len(), GENERALS.len()];
         for d in dims {
             if r.usize()? != d {
                 return Err(t!("別の版のゲームで作られた記録で、読み込めない", "This save was made by another version of the game and cannot be loaded", "该存档由其他版本的游戏创建，无法读取").into());
@@ -115,7 +115,7 @@ impl Game {
             }
             groups.push(g);
         }
-        let world = World::load_from(seed, &mut r)?;
+        let world = World::load_from(seed, &mut r, ver)?;
 
         // ---- 対局の画面に戻す
         self.world = world;
@@ -123,7 +123,7 @@ impl Game {
         self.tut = None;
         self.screen = Screen::Playing;
         self.title_sel = Some(self.world.player);
-        self.heroic_opt = self.world.heroic;
+        self.tengri_resistance_opt = self.world.tengri_resistance;
         self.rebuild_terrain();
         self.cam = cam;
         self.zoom = if zoom.is_finite() { zoom.clamp(1.2, 64.0) } else { 22.0 };
@@ -162,7 +162,7 @@ impl Game {
         self.show_help = false;
         self.show_chron = false;
         self.show_market = false;
-        self.show_summon = false;
+        self.show_generals = false;
         self.show_save = false;
         self.overlay_ver = u32::MAX;
         self.minimap_ver = u32::MAX;
@@ -204,8 +204,8 @@ impl Game {
         let blds = w.blds.iter().filter(|b| b.alive).count();
         let screen = if self.screen == Screen::Playing { "対局" } else { "題字" };
         format!(
-            "画面={} 種={} 年={} 自国={} 民={} 兵={} 城邑={} 速度={} 停止={} 英霊={} 降臨={} チュートリアル={} 決着={} 選択={} 全ユニット={} 全建物={} 言語={} 窓={}x{}",
-            screen, self.seed, w.year_ad(), n.name, n.workers, n.soldiers, n.cities, self.speed, self.paused, w.heroic, w.descent.is_some(), self.tut.is_some(), w.game_over.is_some(), self.sel.len(), units, blds, crate::lang::lang().code(), self.gfx.width, self.gfx.height
+            "画面={} 種={} 年={} 自国={} 民={} 兵={} 城邑={} 速度={} 停止={} 抗戦={} 降臨={} チュートリアル={} 決着={} 選択={} 全ユニット={} 全建物={} 言語={} 窓={}x{}",
+            screen, self.seed, w.year_ad(), n.name, n.workers, n.soldiers, n.cities, self.speed, self.paused, w.tengri_resistance, w.descent.is_some(), self.tut.is_some(), w.game_over.is_some(), self.sel.len(), units, blds, crate::lang::lang().code(), self.gfx.width, self.gfx.height
         )
     }
 

@@ -2,7 +2,7 @@
 
 mod chronicle;
 mod corps;
-mod heroes;
+mod generals;
 mod market;
 mod mobile;
 mod save;
@@ -141,9 +141,16 @@ enum Act {
     Tax(u8),
     Buy(usize),
     Hire(usize),
-    ToggleHeroic,
-    Summon,
-    SummonHero(usize),
+    ToggleTengriResistance,
+    Generals,
+    GeneralTab(bool),
+    GeneralPage(i32),
+    GeneralSelect(usize),
+    GeneralRecruit(usize),
+    GeneralAssignFacilities(usize),
+    GeneralRecall(usize),
+    GeneralSkill(usize),
+    GeneralLocate(usize),
     Tutorial,
     TutNext,
     TutQuit,
@@ -229,7 +236,8 @@ pub struct Game {
     show_help: bool,
     show_chron: bool,
     show_market: bool,
-    show_summon: bool,
+    show_generals: bool,
+    general_panel: generals::GeneralPanel,
     /// 記録（セーブ・ロード）画面
     show_save: bool,
     discard_pending: bool,
@@ -249,8 +257,8 @@ pub struct Game {
     msg_cut: f32,
     /// 最後に記録した年（自動記録の間隔）
     autosave_years: f32,
-    /// タイトル画面で選ぶ英霊モード（既定は無効）
-    heroic_opt: bool,
+    /// タイトル画面で選ぶテングリ抗戦（既定は無効）
+    tengri_resistance_opt: bool,
     chron_scroll: usize,
     title_sel: Option<usize>,
     notice: Option<(String, f32)>,
@@ -383,7 +391,8 @@ impl Game {
             show_help: false,
             show_chron: false,
             show_market: false,
-            show_summon: false,
+            show_generals: false,
+            general_panel: generals::GeneralPanel::default(),
             show_save: false,
             discard_pending: false,
             touch: false,
@@ -395,7 +404,7 @@ impl Game {
             alerts_open: false,
             msg_cut: -1.0,
             autosave_years: 0.0,
-            heroic_opt: false,
+            tengri_resistance_opt: false,
             chron_scroll: 0,
             title_sel: None,
             notice: None,
@@ -737,7 +746,7 @@ impl Game {
                 return true;
             }
         }
-        if self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_summon || self.show_save || self.world.game_over.is_some() {
+        if self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_generals || self.show_save || self.world.game_over.is_some() {
             return true;
         }
         if self.peace_pending() {
@@ -756,7 +765,7 @@ impl Game {
     /// 自国の部隊を新たに選ぶと時間を止め、命令を出すと再開する
     fn update_cmd_pause(&mut self) {
         let pl = self.world.player;
-        let own = self.sel.iter().any(|&h| self.world.unit(h).map_or(false, |u| u.nation as usize == pl));
+        let own = self.sel.iter().any(|&h| self.world.unit(h).is_some_and(|u| u.nation as usize == pl && self.world.general_of(u).is_none()));
         if self.sel != self.last_sel {
             // 戦死などで減っただけなら選び直しとはみなさない
             let added = self.sel.iter().any(|h| !self.last_sel.contains(h));
@@ -882,16 +891,16 @@ impl Game {
                     if let Some(s) = std::env::var("YY_SEL").ok().and_then(|v| v.parse().ok()) {
                         self.title_sel = Some(s);
                     }
-                    if std::env::var("YY_HEROIC").is_ok() {
-                        self.heroic_opt = true;
+                    if std::env::var("YY_TENGRI_RESISTANCE").is_ok() {
+                        self.tengri_resistance_opt = true;
                     }
                 }
                 if let Some(n) = nation {
                     self.title_sel = Some(n);
                     self.do_act(Act::Start);
-                    // 撮影用：英霊モード（YY_HEROIC=1）
-                    if std::env::var("YY_HEROIC").is_ok() {
-                        self.world.heroic = true;
+                    // 撮影用：テングリ抗戦（YY_TENGRI_RESISTANCE=1）
+                    if std::env::var("YY_TENGRI_RESISTANCE").is_ok() {
+                        self.world.tengri_resistance = true;
                     }
                     // 撮影用：自国も AI に任せる（YY_AIPLAY=1）
                     self.world.ai_player = std::env::var("YY_AIPLAY").is_ok();
@@ -934,7 +943,7 @@ impl Game {
                     }
                     self.speed = std::env::var("YY_SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
                     self.zoom = z;
-                    // 撮影直前にキーを押す（例：72 で史記を開く）
+                    // 撮影直前にキーを押す（例：72 で歴史を開く）
                     // YY_PRESS は「47,48」のように複数のキーを0.5秒おきに押せる
                     if let Ok(v) = std::env::var("YY_PRESS") {
                         let at = std::env::var("YY_PRESS_AT").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(secs - 0.6);
@@ -1103,7 +1112,7 @@ impl Game {
                             return false;
                         }
                         let (mx0, my0, mx1, my1) = self.mm_rect();
-                        if x >= mx0 && x <= mx1 && y >= my0 && y <= my1 && !self.show_diplo && !self.show_help && !self.show_chron && !self.show_market && !self.show_summon && !self.show_save {
+                        if x >= mx0 && x <= mx1 && y >= my0 && y <= my1 && !self.show_diplo && !self.show_help && !self.show_chron && !self.show_market && !self.show_generals && !self.show_save {
                             self.mm_drag = true;
                             self.minimap_jump(x, y);
                             return false;
@@ -1260,6 +1269,10 @@ impl Game {
             }
             return false;
         }
+        if k == 'H' as u32 && !ctrl && !self.peace_pending() && self.world.game_over.is_none() {
+            self.do_act(Act::Generals);
+            return false;
+        }
         // ボタンのホットキー
         if !ctrl {
             let mut hit = None;
@@ -1283,8 +1296,8 @@ impl Game {
                 } else if self.world.banner.is_some() && !self.overlay_open() {
                     // 出来事の告知を閉じる
                     self.world.dismiss_banner();
-                } else if self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_summon || self.show_save {
-                    self.show_summon = false;
+                } else if self.show_diplo || self.show_help || self.show_chron || self.show_market || self.show_generals || self.show_save {
+                    self.show_generals = false;
                     self.show_diplo = false;
                     self.show_help = false;
                     self.show_chron = false;
@@ -1295,8 +1308,8 @@ impl Game {
                 }
             }
             VK_SPACE => self.paused = !self.paused,
-            VK_F1 => self.show_help = !self.show_help,
-            VK_F2 => self.show_diplo = !self.show_diplo,
+            VK_F1 => self.do_act(Act::Help),
+            VK_F2 => self.do_act(Act::Diplo),
             VK_F3 => self.do_act(Act::Chron),
             VK_F4 => self.do_act(Act::Market),
             VK_HOME => self.do_act(Act::Home),
@@ -1353,7 +1366,7 @@ impl Game {
 
     fn own_sel(&self) -> Vec<Handle> {
         let p = self.world.player;
-        self.sel.iter().copied().filter(|&h| self.world.unit(h).map_or(false, |u| u.nation as usize == p)).collect()
+        self.sel.iter().copied().filter(|&h| self.world.unit(h).is_some_and(|u| u.nation as usize == p && self.world.general_of(u).is_none())).collect()
     }
 
     fn all_workers(&self) -> Vec<Handle> {
@@ -1378,12 +1391,12 @@ impl Game {
         }
     }
 
-    fn all_military(&self) -> Vec<Handle> {
+    fn all_military(&self, direct_only: bool) -> Vec<Handle> {
         let p = self.world.player;
         (0..self.world.units.len())
             .filter(|&i| {
                 let u = &self.world.units[i];
-                u.on_map() && u.nation as usize == p && u.kind.military()
+                u.on_map() && u.nation as usize == p && u.kind.military() && (!direct_only || self.world.general_of(u).is_none())
             })
             .map(|i| self.world.uh(i))
             .collect()
@@ -1640,9 +1653,9 @@ impl Game {
         }
     }
 
-    /// 全軍に総進撃（交戦国の最寄り城邑・敵兵への攻撃移動＋進軍モード）を命じる
+    /// 直轄軍に総進撃（交戦国の最寄り城邑・敵兵への攻撃移動＋進軍モード）を命じる
     fn order_all_army_attack(&mut self) {
-        let hs = self.all_military();
+        let hs = self.all_military(true);
         if hs.is_empty() {
             self.notice(t!("軍事ユニットがいない", "No soldiers", "没有军事单位"));
             return;
@@ -1674,13 +1687,13 @@ impl Game {
             self.world.order_move(&hs, goal, true);
             self.marker = Some((goal, 0.6, true));
             self.mode = Mode::AttackMove;
-            self.notice(&tf!("全軍{}部隊に敵陣への総進撃を命じた（地図クリックで目標変更可）", "All {} units ordered to advance on the enemy (click the map to change the target)", "全军{}个单位向敌阵总攻（点击地图可改变目标）", hs.len()));
+            self.notice(&tf!("直轄軍{}部隊に敵陣への総進撃を命じた（地図クリックで目標変更可）", "{} direct troops ordered to advance on the enemy (click the map to change the target)", "直辖军{}个单位向敌阵总攻（点击地图可改变目标）", hs.len()));
             if let Some(t) = &mut self.tut {
                 t.moved = true;
             }
         } else {
             self.mode = Mode::AttackMove;
-            self.notice(&tf!("全軍{}部隊を選択：進軍先を地図上でクリックしてください", "All {} units selected: click the map to choose where to march", "已选全军{}个单位：请在地图上点击进军目标", hs.len()));
+            self.notice(&tf!("直轄軍{}部隊を選択：進軍先を地図上でクリックしてください", "{} direct troops selected: click the map to choose where to march", "已选直辖军{}个单位：请在地图上点击进军目标", hs.len()));
         }
     }
 
@@ -2065,7 +2078,7 @@ impl Game {
                 self.tip_until = 0.0;
                 if let Some(n) = self.title_sel {
                     self.world.player = n;
-                    self.world.heroic = self.heroic_opt;
+                    self.world.tengri_resistance = self.tengri_resistance_opt;
                     self.screen = Screen::Playing;
                     self.zoom = 22.0;
                     self.cam = self.world.nations[n].home;
@@ -2103,7 +2116,7 @@ impl Game {
                     self.place_tap = None;
                 } else if self.overlay_open() {
                     // 開いている一覧を閉じる（Esc と同じ）
-                    self.show_summon = false;
+                    self.show_generals = false;
                     self.show_diplo = false;
                     self.show_help = false;
                     self.show_chron = false;
@@ -2120,7 +2133,7 @@ impl Game {
                     self.show_help = false;
                     self.show_chron = false;
                     self.show_market = false;
-                    self.show_summon = false;
+                    self.show_generals = false;
                 }
             }
             Act::SaveSlot(s) => self.save_slot(s, false),
@@ -2144,7 +2157,7 @@ impl Game {
                 self.show_chron = false;
                 self.show_market = false;
                 self.show_save = false;
-                self.show_summon = false;
+                self.show_generals = false;
                 self.paused = false;
                 self.speed = 1;
                 self.fit_title_camera();
@@ -2269,11 +2282,11 @@ impl Game {
                 }
             }
             Act::SelectAllMilitary => {
-                let hs = self.all_military();
+                let hs = self.all_military(true);
                 if hs.is_empty() {
-                    self.notice(t!("軍事ユニットがいない", "No soldiers", "没有军事单位"));
+                    self.notice(t!("直轄軍がいない", "No troops under direct control", "没有直辖军"));
                 } else {
-                    self.notice(&tf!("全軍事ユニット（{}体）を選択した", "Selected all soldiers ({})", "已选择全部军事单位（{}个）", hs.len()));
+                    self.notice(&tf!("直轄軍（{}体）を選択した", "Selected direct troops ({})", "已选择直辖军（{}个）", hs.len()));
                     self.set_sel(hs);
                 }
             }
@@ -2281,7 +2294,7 @@ impl Game {
                 let hs: Vec<Handle> = (0..self.world.units.len())
                     .filter(|&i| {
                         let u = &self.world.units[i];
-                        u.on_map() && u.nation as usize == pl && u.kind == kind
+                        u.on_map() && u.nation as usize == pl && u.kind == kind && self.world.general_of(u).is_none()
                     })
                     .map(|i| self.world.uh(i))
                     .collect();
@@ -2345,11 +2358,11 @@ impl Game {
                 self.order_all_army_attack();
             }
             Act::AllArmyDefend => {
-                let hs = self.all_military();
+                let hs = self.all_military(true);
                 self.order_army_defend(&hs, false);
             }
             Act::AllArmyUpgrade => {
-                let hs = self.all_military();
+                let hs = self.all_military(false);
                 if hs.is_empty() {
                     self.notice(t!("軍事ユニットがいない", "No soldiers", "没有军事单位"));
                 } else {
@@ -2365,6 +2378,7 @@ impl Game {
                 }
             }
             Act::Diplo => {
+                self.show_generals = false;
                 self.show_diplo = !self.show_diplo;
                 self.show_help = false;
                 self.show_chron = false;
@@ -2372,6 +2386,7 @@ impl Game {
                 self.show_save = false;
             }
             Act::Help => {
+                self.show_generals = false;
                 self.show_help = !self.show_help;
                 self.show_diplo = false;
                 self.show_chron = false;
@@ -2379,6 +2394,7 @@ impl Game {
                 self.show_save = false;
             }
             Act::Chron => {
+                self.show_generals = false;
                 self.show_chron = !self.show_chron;
                 self.chron_scroll = 0;
                 self.show_diplo = false;
@@ -2387,6 +2403,7 @@ impl Game {
                 self.show_save = false;
             }
             Act::Market => {
+                self.show_generals = false;
                 self.show_market = !self.show_market;
                 self.show_diplo = false;
                 self.show_help = false;
@@ -2419,31 +2436,55 @@ impl Game {
             Act::ChronPage(d) => {
                 self.chron_scroll = (self.chron_scroll as i32 + d).max(0) as usize;
             }
-            Act::ToggleHeroic => {
-                self.heroic_opt = !self.heroic_opt;
+            Act::ToggleTengriResistance => {
+                self.tengri_resistance_opt = !self.tengri_resistance_opt;
             }
-            Act::Summon => {
-                if self.world.heroic {
-                    self.show_summon = !self.show_summon;
-                    self.show_diplo = false;
-                    self.show_help = false;
-                    self.show_chron = false;
-                    self.show_market = false;
-                    self.show_save = false;
+            Act::Generals => self.open_generals(),
+            Act::GeneralTab(roster) => {
+                self.general_panel.roster = roster;
+                self.general_panel.page = 0;
+                self.general_panel.selected = None;
+                self.ov_scroll = 0.0;
+            }
+            Act::GeneralPage(delta) => {
+                self.general_panel.page = (self.general_panel.page as i32 + delta).max(0) as usize;
+                self.general_panel.selected = None;
+                self.ov_scroll = 0.0;
+            }
+            Act::GeneralSelect(id) => self.general_panel.selected = Some(id),
+            Act::GeneralRecruit(id) => match self.world.recruit_general(pl, id) {
+                Ok(()) => {
+                    self.general_panel.roster = false;
+                    self.general_panel.page = 0;
+                    self.general_panel.selected = Some(id);
+                    self.ov_scroll = 0.0;
+                }
+                Err(e) => self.notice(e),
+            },
+            Act::GeneralAssignFacilities(id) => {
+                self.world.assign_general_facilities(pl, id, &self.sel_b);
+            }
+            Act::GeneralRecall(id) => {
+                let troops = self.world.general_troops(id);
+                if self.world.recall_general(pl, id) {
+                    let on_map: Vec<_> = troops.into_iter().filter(|&h| self.world.unit(h).is_some_and(Unit::on_map)).collect();
+                    self.set_sel(on_map);
                 }
             }
-            Act::SummonHero(k) => {
-                let own = self.own_sel();
-                match self.world.summon_hero(pl, k, &own) {
-                    Ok(h) => {
-                        self.show_summon = false;
-                        self.sel = vec![h];
-                    }
-                    Err(e) => self.notice(e),
+            Act::GeneralSkill(id) => {
+                if self.world.use_general_skill(pl, id) {
+                    self.cmd_pause = false;
+                }
+            }
+            Act::GeneralLocate(id) => {
+                if let Some((report, _)) = self.visible_general_report(id) {
+                    self.cam = report.pos;
+                    self.clamp_cam();
+                    self.marker = Some((report.pos, 1.5, false));
                 }
             }
             Act::CloseOverlay => {
-                self.show_summon = false;
+                self.show_generals = false;
                 self.show_diplo = false;
                 self.show_help = false;
                 self.show_chron = false;
@@ -2554,7 +2595,7 @@ impl Game {
             self.buttons.clear();
             self.render_world_labels();
             if self.screen == Screen::Playing {
-                self.render_hero_labels();
+                self.render_general_labels();
                 self.render_build_queue();
             }
             // スマートフォン向け画面では、縦に収まらない一覧は指でなぞってスクロールする
@@ -2583,8 +2624,8 @@ impl Game {
                 if self.show_market {
                     self.scrolled(Self::render_market);
                 }
-                if self.show_summon {
-                    self.scrolled(Self::render_summon);
+                if self.show_generals {
+                    self.scrolled(Self::render_generals);
                 }
                 if self.show_save {
                     self.scrolled(Self::render_save);
@@ -2702,7 +2743,7 @@ impl Game {
             }
             let nc = wd.nations[u.nation as usize].color;
             let ue = if (u.tribe as usize) < TRIBES.len() && TRIBES[u.tribe as usize].nomad { Era::Empire } else { era };
-            if u.hero != NONE {
+            if wd.general_of(u).is_some() {
                 g.circle(u.pos.x, u.pos.y + 0.15, 0.75, 16, [1.0, 0.85, 0.35, 0.35]);
                 g.ring(u.pos.x, u.pos.y + 0.15, 0.75, (2.0 * px).max(0.05), 16, [1.0, 0.85, 0.35, 0.95]);
             } else if u.divine {
@@ -2841,7 +2882,6 @@ impl Game {
                 carry: Option<usize>,
                 flip_x: bool,
                 hp_frac: Option<f32>,
-                hero: u8,
                 divine: bool,
             },
         }
@@ -3016,7 +3056,6 @@ impl Game {
                             carry,
                             flip_x,
                             hp_frac,
-                            hero: u.hero,
                             divine: u.divine,
                         },
                     ));
@@ -3087,22 +3126,17 @@ impl Game {
                             self.gfx.fill_round(sx - bw * 0.5, by, sx - bw * 0.5 + bw * f, by + 3.5, 1.5, [1.0 - f, 0.22 + 0.75 * f, 0.15, 0.95]);
                         }
                     }
-                    WorldItem::Unit { sx, sy, kind, nation, ut, pw, nc, carry, flip_x, hp_frac, hero, divine } => {
-                        let is_hero = (hero as usize) < HEROES.len();
-                        let scale = if is_hero {
-                            if kind == UnitKind::Cavalry { 0.88 } else { 0.78 }
-                        } else if divine {
+                    WorldItem::Unit { sx, sy, kind, nation, ut, pw, nc, carry, flip_x, hp_frac, divine } => {
+                        let scale = if divine {
                             if kind == UnitKind::Cavalry { 0.82 } else { 0.70 }
                         } else if kind == UnitKind::Cavalry {
                             0.76
                         } else {
                             0.62
                         };
-                        let max_r = if is_hero { 27.0 } else if divine { 24.0 } else { 22.0 };
+                        let max_r = if divine { 24.0 } else { 22.0 };
                         let r = (z * scale * (1.0 + 0.04 * (pw - 1.0).min(4.0))).clamp(7.5, max_r);
-                        let u_bmp = if is_hero {
-                            self.art.period_hero(hero as usize, flip_x)
-                        } else if divine {
+                        let u_bmp = if divine {
                             self.art.divine_unit_sprite(kind, flip_x)
                         } else {
                             self.art.national_unit(nation, ut, flip_x)
@@ -3434,9 +3468,9 @@ impl Game {
             return;
         }
         let ty = (h - 128.0).max(592.0);
-        // 記録から続ける（空きがあれば独立した行、狭ければ英霊モードの行と並べる）
+        // 記録から続ける（空きがあれば独立した行、狭ければテングリ抗戦の行と並べる）
         let cy = ty - 108.0;
-        let heroic_x0 = if self.title_sel.is_some() && cy < 590.0 {
+        let resistance_x0 = if self.title_sel.is_some() && cy < 590.0 {
             let mid = px + 24.0 + (w - 48.0 - px) * 0.5;
             self.add_button(mid + 4.0, ty - 54.0, w - 24.0, ty - 12.0, t!("続きから F5", "Continue F5", "继续 F5"), "", 0, true, Act::SaveMenu, t!("記録した対局を再開する", "Resume a saved game", "继续已保存的对局"));
             Some(mid - 4.0)
@@ -3444,10 +3478,10 @@ impl Game {
             self.add_button(px + 24.0, cy, w - 24.0, cy + 42.0, t!("続きから（記録を読み込む） F5", "Continue (load a save) F5", "继续（读取存档） F5"), "", 0, true, Act::SaveMenu, t!("記録した対局を再開する。書き出したファイルからも読み込める", "Resume a saved game. Exported files can be loaded too", "继续已保存的对局。也可读取导出的文件"));
             None
         };
-        let hl = if self.heroic_opt { t!("英霊モード：オン", "Heroic Spirits: On", "英灵模式：开") } else { t!("英霊モード：オフ", "Heroic Spirits: Off", "英灵模式：关") };
-        let hx1 = heroic_x0.unwrap_or(w - 24.0);
-        self.add_button(px + 24.0, ty - 54.0, hx1, ty - 12.0, hl, "", 0, true, Act::ToggleHeroic, t!("チンギス・カン、北条時宗、バイバルス、岳飛など、モンゴル帝国の時代に各国に実在した将軍・帝王の英霊を、民を生贄にして国を超えて呼べる（一国に一体）。英霊は天の軍を傷つけられ、テングリ降臨から10年後の版図が天のモンゴルより広ければ勝利。他国も召喚する", "Sacrifice workers to summon the spirits of real generals and rulers of the Mongol age — Genghis Khan, Hōjō Tokimune, Baybars, Yue Fei and more — across state lines (one per state). Spirits can harm the army of Heaven; if your territory is larger than Heaven's Mongols 10 years after Tengri descends, you win. Other states summon too", "以民为祭品，可跨越国界召唤成吉思汗、北条时宗、拜巴尔斯、岳飞等蒙古帝国时代各国真实将领与帝王的英灵（每国一位）。英灵能伤及天之军，腾格里降临10年后若版图大于天之蒙古即获胜。他国也会召唤"));
-        if self.heroic_opt {
+        let hl = if self.tengri_resistance_opt { t!("テングリ抗戦：オン", "Tengri resistance: On", "抗击腾格里：开") } else { t!("テングリ抗戦：オフ", "Tengri resistance: Off", "抗击腾格里：关") };
+        let hx1 = resistance_x0.unwrap_or(w - 24.0);
+        self.add_button(px + 24.0, ty - 54.0, hx1, ty - 12.0, hl, "", 0, true, Act::ToggleTengriResistance, t!("将軍に委任した部隊が天の兵に対抗できる。降臨10年後の版図が天のモンゴルより広ければ勝利。", "Troops under a general can fight Heaven’s soldiers. Hold more territory than Heaven’s Mongols ten years after the Descent to win.", "将领率领的部队可以对抗天兵。降临十年后版图大于天之蒙古即可获胜。"));
+        if self.tengri_resistance_opt {
             self.gfx.stroke_round(px + 24.0, ty - 54.0, hx1, ty - 12.0, 3.0, 2.0, [1.0, 0.85, 0.4, 1.0]);
         }
         self.add_button(px + 24.0, ty, w - 24.0, ty + 48.0, t!("はじめての方は：チュートリアル", "New here? Tutorial", "初次游玩：教程"), "", 0, true, Act::Tutorial, t!("モンゴルの君主として、操作と遊び方を1段ずつ学ぶ", "Learn the controls and the game step by step as ruler of the Mongols", "以蒙古君主身份逐步学习操作与玩法"));
@@ -3466,7 +3500,7 @@ impl Game {
             // 説明の行数に合わせて上へ伸ばす
             let x0 = px + 24.0;
             let th = self.gfx.measure_h(&t, Font::Small, w - x0 - 40.0) + 10.0;
-            // 英霊モードの切り替えボタンの上に出す
+            // テングリ抗戦の切り替えボタンの上に出す
             let y1 = ty - 124.0;
             self.art.draw_inset_box(&self.gfx, x0, y1 - th - 4.0, w - 24.0, y1);
             self.gfx.text(&t, x0 + 8.0, y1 - th, w - x0 - 40.0, th, Font::Small, [0.95, 0.92, 0.85, 1.0]);
@@ -3500,7 +3534,7 @@ impl Game {
             self.gfx.text(&rs, x + 88.0, 11.0, 56.0, 18.0, Font::Small, rc);
             x += 148.0;
         }
-        // 民全体・全軍をワンクリック選択できるトップバーアイコンボタン
+        // 民全体・直轄軍をワンクリック選択できるトップバーアイコンボタン
         let (mx, my) = self.mouse;
         let w_hov = mx >= x && mx <= x + 88.0 && my >= 4.0 && my <= 32.0;
         self.gfx.fill_round(x, 4.0, x + 88.0, 32.0, 4.0, if w_hov { [0.35, 0.28, 0.16, 0.9] } else { [0.16, 0.13, 0.09, 0.75] });
@@ -3540,7 +3574,7 @@ impl Game {
             key: 0,
             enabled: true,
             act: Act::SelectAllMilitary,
-            tip: t!("軍事ユニット全体（全軍）を選択する", "Select all soldiers", "选择全部军事单位（全军）").to_string(),
+            tip: t!("直轄軍を選択する", "Select all directly controlled troops", "选择直辖军").to_string(),
         });
         x += 96.0;
 
@@ -3603,6 +3637,8 @@ impl Game {
         self.add_button(w - 242.0, 5.0, w - 166.0, 31.0, t!("交易 F4", "Trade F4", "贸易 F4"), "", 0, true, Act::Market, t!("商人の税・市場・山岳民と遊牧民・傭兵・西域", "Merchant taxes, market, hill and steppe peoples, mercenaries, the Western Regions", "商人税、市场、山地与游牧民、佣兵、西域"));
         self.add_button(w - 162.0, 5.0, w - 84.0, 31.0, t!("外交 F2", "Diplo F2", "外交 F2"), "", 0, true, Act::Diplo, "");
         self.add_button(w - 80.0, 5.0, w - 4.0, 31.0, t!("ヘルプ F1", "Help F1", "帮助 F1"), "", 0, true, Act::Help, "");
+        self.add_button(w - 176.0, self.top_h() + 4.0, w - 84.0, self.top_h() + 30.0,
+            t!("将軍 H", "Generals H", "将领 H"), "", 0, true, Act::Generals, "");
         // 記録（上部バーに余地が無いので、その下の右端に置く）
         self.add_button(w - 80.0, self.top_h() + 4.0, w - 4.0, self.top_h() + 30.0, t!("記録 F5", "Save F5", "存档 F5"), "", 0, true, Act::SaveMenu, t!("記録（セーブ・ロード）。10年ごとに自動でも記録する", "Save and load. The game also saves automatically every 10 years", "保存与读取。每10年也会自动保存"));
         }
@@ -3614,6 +3650,10 @@ impl Game {
             self.gfx.text_shadow(&s, w / 2.0 - 320.0, self.top_h() + 60.0, 640.0, 30.0, Font::BigCenter, [1.0, 0.75, 0.35, 1.0]);
         } else if self.cmd_hold() {
             self.gfx.text_shadow(t!("指揮中（時は止まっている。命令を出すか選択を解くと進む）", "Commanding: time stopped (give an order or deselect)", "指挥中（时间已停止。下达命令或取消选择后继续）"), w / 2.0 - 320.0, self.top_h() + 60.0, 640.0, 30.0, Font::BigCenter, [0.8, 0.95, 1.0, 1.0]);
+        }
+
+        if !self.overlay_open() && !self.peace_pending() && self.world.game_over.is_none() {
+            self.render_general_reports();
         }
 
         // ---- 連合情報
@@ -3809,12 +3849,6 @@ impl Game {
         } else {
             self.render_info(ix + 12.0, py + 12.0, iw - 24.0);
         }
-        // 英霊モード：民を選んでいれば英霊召喚ボタン
-        if !self.show_corps && self.world.heroic && self.own_sel().iter().any(|&h| self.world.unit(h).map_or(false, |u| u.kind == UnitKind::Worker)) {
-            let tip = if self.world.hero_of(pl).is_some() { t!("英霊は一国に一体だけ。いまの英霊が倒れれば、また呼べる", "Only one spirit per state. If yours falls, you can summon again", "每国只能有一位英灵。现有英灵倒下后可再次召唤") } else { t!("選んだ民を生贄に捧げ、三皇五帝から春秋戦国の英霊を呼ぶ（英霊の能力＝生贄の能力の合計×1.1〜3.0）", "Sacrifice the selected workers to summon a spirit from the Three Sovereigns to the Warring States (spirit power = total sacrificed power × 1.1–3.0)", "献祭所选的民，召唤自三皇五帝至春秋战国的英灵（英灵能力＝祭品能力总和×1.1〜3.0）") };
-            self.add_button(ix + iw - 176.0, h - 58.0, ix + iw - 14.0, h - 14.0, t!("英霊召喚", "Summon Spirit", "召唤英灵"), t!("民を生贄に", "sacrifice workers", "献祭民"), 'H' as u32, self.world.hero_of(pl).is_none(), Act::Summon, tip);
-        }
-
         // スマートフォン：選択や建設場所選びを指で解く ✕
         if !self.show_corps && self.gfx.compact && (self.mode != Mode::Normal || !self.sel.is_empty() || !self.sel_b.is_empty()) {
             let tip = if self.mode != Mode::Normal { t!("取り消す", "Cancel", "取消") } else { t!("選択を解く", "Deselect", "取消选择") };
@@ -3839,7 +3873,7 @@ impl Game {
         let cx0 = w - 388.0;
         self.art.draw_inset_box(&self.gfx, cx0, py + 6.0, w - 4.0, h - 4.0);
         self.art.draw_corner_ornaments(&self.gfx, cx0 + 2.0, py + 8.0, w - 6.0, h - 6.0, 11.0);
-        if !self.show_diplo && !self.show_help && !self.show_chron && !self.show_market && !self.show_summon && !self.show_save {
+        if !self.show_diplo && !self.show_help && !self.show_chron && !self.show_market && !self.show_generals && !self.show_save {
             self.render_commands(w - 382.0, py + 12.0);
         }
 
@@ -3917,9 +3951,7 @@ impl Game {
             self.art.draw_inset_box(&self.gfx, px0 - 2.0, py0 - 2.0, px0 + psz + 2.0, py0 + psz + 2.0);
             self.gfx.fill_circle(px0 + psz * 0.5, py0 + psz * 0.74, psz * 0.34, c4(nc, 0.42));
             self.gfx.stroke_circle(px0 + psz * 0.5, py0 + psz * 0.74, psz * 0.34, 1.5, c4(nc, 0.9));
-            let sprite_bmp = if (u.hero as usize) < HEROES.len() {
-                self.art.period_hero(u.hero as usize, false)
-            } else if u.divine {
+            let sprite_bmp = if u.divine {
                 self.art.divine_unit_sprite(u.kind, false).or_else(|| self.art.national_unit(u.nation as usize, u.ut, false))
             } else {
                 self.art.national_unit(u.nation as usize, u.ut, false)
@@ -3935,10 +3967,7 @@ impl Game {
 
             let tx = x + 102.0;
             let tw = (wd - 102.0).max(100.0);
-            let title = if (u.hero as usize) < HEROES.len() {
-                let d = &HEROES[u.hero as usize];
-                tf!("英霊・{}（{}）【{}】", "Spirit: {} ({}) [{}]", "英灵・{}（{}）【{}】", crate::lang::tx(d.name), crate::lang::tx(d.era), crate::lang::tx(n.name))
-            } else if u.divine {
+            let title = if u.divine {
                 tf!("天の軍・{}　【{}】", "Heaven's {}  [{}]", "天之军・{}　【{}】", crate::lang::tx(u.def().name), crate::lang::tx(n.name))
             } else if (u.tribe as usize) < TRIBES.len() {
                 let td = &TRIBES[u.tribe as usize];
@@ -3961,12 +3990,15 @@ impl Game {
                 self.order_text(u),
                 if u.carry > 0.5 { tf!("（{} {:.0}）", " ({} {:.0})", "（{} {:.0}）", res_name(u.carry_kind), u.carry) } else { String::new() }
             );
-            let desc = if (u.hero as usize) < HEROES.len() {
-                crate::lang::tx(HEROES[u.hero as usize].desc)
-            } else if u.divine {
-                t!("永遠の蒼き天（テングリ）が遣わした不死身の兵。通常の兵では傷つけられず、英霊のみがこれを討てる。", "An immortal soldier sent by the Eternal Blue Sky (Tengri). Ordinary troops cannot hurt it; only heroic spirits can.", "长生天（腾格里）派遣的不死之兵。普通士兵无法伤其分毫，唯有英灵能将其击败。")
+            let desc = if u.divine {
+                t!("永遠の蒼き天（テングリ）が遣わした兵。テングリ抗戦では将軍配下の部隊が傷つけられる。", "A soldier of the Eternal Blue Sky. In Tengri resistance, troops serving a general can harm it.", "长生天腾格里派遣的士兵。在抗击腾格里模式下，将领麾下的部队可伤及天兵。")
             } else {
                 crate::lang::tx(u.def().desc)
+            };
+            let lines = if let Some(id) = self.world.general_of(u) {
+                format!("{}\n{}", lines, tf!("指揮：{}", "Commander: {}", "指挥：{}", crate::lang::tx(GENERALS[id].name)))
+            } else {
+                lines
             };
             let lines = if u.kind.naval() { format!("{}\n{}", lines, tf!("乗船 {}/{}", "Aboard {}/{}", "载员 {}/{}", u.cargo.len(), SHIP_CAP)) } else { lines };
             self.gfx.text_shadow(&title, tx, y + 2.0, tw, 28.0, Font::Big, tc);
@@ -4062,6 +4094,9 @@ impl Game {
                 format!("{}　【{}】", b.kind.name(), crate::lang::tx(n.name))
             };
             let mut s = tf!("耐久 {:.0}/{:.0}", "HP {:.0}/{:.0}", "耐久 {:.0}/{:.0}", b.hp.max(0.0), b.kind.max_hp());
+            if let Some(id) = self.world.production_general(b) {
+                s.push_str(&tf!("　配属先 {}", "  Production for {}", "　生产部队归属 {}", crate::lang::tx(GENERALS[id].name)));
+            }
             if !b.done() {
                 let builders = self.world.bld_builders(bh);
                 if builders > 0 {
@@ -4071,7 +4106,7 @@ impl Game {
                 }
             }
             let desc = if is_divine_city {
-                t!("永遠の蒼き天の力が宿る城邑。天の軍がここから湧き出る。英霊だけが天の兵を討てる。", "A city filled with the power of the Eternal Blue Sky. Heaven's army pours out from here; only heroic spirits can defeat its soldiers.", "长生天之力所寄的城邑，天之军由此涌出。唯有英灵能击败天之兵。")
+                t!("永遠の蒼き天の力が宿る城邑。天の軍がここから湧き出る。", "A city filled with the power of the Eternal Blue Sky. Heaven's army pours out from here.", "长生天之力所寄的城邑，天之军由此涌出。")
             } else {
                 match b.kind {
                     BKind::Capital => t!("国の中心。民を訓練し、資源の集積地となる。失うと遷都し、全ての城邑を失うと滅亡する。", "Heart of the state. Trains workers and stores resources. If it falls the capital moves; lose every city and the state falls.", "国家中心。训练民，存放资源。失去则迁都，失去全部城邑则灭亡。"),
@@ -4118,7 +4153,7 @@ impl Game {
             let title = if self.gfx.compact {
                 tf!("{} の国勢", "State of {}", "{}国势", crate::lang::tx(n.name))
             } else {
-                tf!("{} の国勢（右のボタンで民全体・全軍へ命令可）", "State of {} (the buttons on the right command all workers or all soldiers)", "{}国势（右侧按钮可命令全体民或全军）", crate::lang::tx(n.name))
+                tf!("{} の国勢（右のボタンで民全体・直轄軍へ命令可）", "State of {} (the buttons on the right command all workers or the direct army)", "{}国势（右侧按钮可命令全体民或直辖军）", crate::lang::tx(n.name))
             };
             let wars: Vec<&str> = (0..NATIONS.len()).filter(|&o| self.world.at_war(pl, o)).map(|o| crate::lang::tx(self.world.nations[o].name)).collect();
             let s = tf!(
@@ -4142,10 +4177,10 @@ impl Game {
             self.gfx.text_shadow(&title, tx, y, tw, 26.0, Font::Big, tc);
             self.gfx.text(&s, tx, y + 28.0, tw, 48.0, Font::Normal, tc);
 
-            // 自国の各兵種アイコンボタン（クリックでその兵種全体を選択）
+            // 自国の兵種別ボタン（クリックでその兵種の直轄部隊を選択）
             let mut cnt = [0usize; 5];
             for u in self.world.units.iter() {
-                if u.on_map() && u.nation as usize == pl {
+                if u.on_map() && u.nation as usize == pl && self.world.general_of(u).is_none() {
                     cnt[u.kind as usize] += 1;
                 }
             }
@@ -4177,7 +4212,7 @@ impl Game {
                     key: 0,
                     enabled: cnt[k] > 0,
                     act: Act::SelectKind(kinds[k]),
-                    tip: tf!("{}全体（{}体）を選択する", "Select all {} ({})", "选择全部{}（{}个）", kinds[k].name(), cnt[k]),
+                    tip: tf!("直轄の{}（{}体）を選択する", "Select direct {} ({})", "选择直辖{}（{}个）", kinds[k].name(), cnt[k]),
                 });
                 ix += 84.0;
             }
@@ -4199,8 +4234,8 @@ impl Game {
         let afford = |c: [f32; 3]| res[0] >= c[0] && res[1] >= c[1] && res[2] >= c[2];
         let own = self.own_sel();
         let (n_workers, n_soldiers) = (self.world.nations[pl].workers, self.world.nations[pl].soldiers);
-        // 全軍への命令は傭兵も含む（訓練だけは傭兵を除く）
-        let n_army = self.all_military().len();
+        // 直轄軍には傭兵も含む。全軍訓練の対象は正規軍。
+        let n_army = self.all_military(true).len();
         let n_trainable = n_soldiers;
         let utility_y = y + 3.0 * (bh + gap);
         let utility_bottom = utility_y + 36.0;
@@ -4331,15 +4366,15 @@ impl Game {
                     // 兵と船を一緒に選んでいれば、まとめて乗せる
                     self.add_button(x0, y0, x1, y1, t!("まとめて乗船", "Board all", "全部登船"), &tf!("兵{}・船{}", "{} troops, {} ships", "兵{}・船{}", n_land, n_ship), 'F' as u32, true, Act::BoardAll, t!("選んだ兵を、選んだ船に空きのある近いものから乗せる（1隻に6人）。船は兵の近くの岸へ迎えに来る。選んだ船を右クリックしても同じ", "Put the selected troops aboard the selected ships, nearest ship with room first (6 each). The ships come to the shore near the troops. Right-clicking one of the selected ships does the same", "将所选士兵分别装上所选船只，优先选择有空位的近船（每船6人）。船会驶到士兵附近的岸边迎接。右键点击所选船只亦同"));
                 } else {
-                    self.add_button(x0, y0, x1, y1, t!("同兵種選択", "Same type", "选择同兵种"), u0_kind.name(), 'F' as u32, true, Act::SelectKind(u0_kind), t!("自国の同じ兵種のユニットをすべて選択する。", "Select all your units of the same type.", "选择我国所有同兵种单位。"));
+                    self.add_button(x0, y0, x1, y1, t!("同兵種選択", "Same type", "选择同兵种"), u0_kind.name(), 'F' as u32, true, Act::SelectKind(u0_kind), t!("直轄の同じ兵種をすべて選択する。", "Select all directly controlled units of the same type.", "选择全部同兵种的直辖单位。"));
                 }
-                // 下段：全軍（軍事ユニット全体）への命令
+                // 下段：直轄軍への命令
                 let (x0, y0, x1, y1) = pos(6);
-                self.add_button(x0, y0, x1, y1, t!("全軍を選択", "All soldiers", "选择全军"), &tf!("全{}体", "all {}", "全{}个", n_army), 'G' as u32, n_army > 0, Act::SelectAllMilitary, t!("自国のすべての軍事ユニットを選択する。", "Select all your soldiers.", "选择我国全部军事单位。"));
+                self.add_button(x0, y0, x1, y1, t!("直轄軍を選択", "Direct army", "选择直辖军"), &tf!("全{}体", "all {}", "全{}个", n_army), 'G' as u32, n_army > 0, Act::SelectAllMilitary, t!("すべての直轄軍を選択する。", "Select all troops under your direct control.", "选择全部直辖军。"));
                 let (x0, y0, x1, y1) = pos(7);
-                self.add_button(x0, y0, x1, y1, t!("全軍・進撃", "All: attack", "全军・进击"), t!("全軍で敵陣へ", "whole army", "全军攻敌"), 'Q' as u32, n_army > 0, Act::AllArmyAttack, t!("全軍事ユニットを選択し、交戦国の城邑・敵部隊へ一斉進撃（または地図クリックで進軍先指定）する。", "Select every soldier and advance on enemy cities and armies (or click the map to choose where).", "选择全部军事单位，向交战国城邑、敌军全面进击（或点击地图指定目标）。"));
+                self.add_button(x0, y0, x1, y1, t!("直轄軍・進撃", "Army: attack", "直辖军・进击"), t!("敵陣へ", "enemy cities", "进攻敌阵"), 'Q' as u32, n_army > 0, Act::AllArmyAttack, t!("直轄軍を選択し、交戦国の城邑・敵部隊へ一斉進撃（または地図クリックで進軍先指定）する。", "Select the direct army and advance on enemy cities and armies (or click the map to choose where).", "选择直辖军，向交战国城邑、敌军全面进击（或点击地图指定目标）。"));
                 let (x0, y0, x1, y1) = pos(8);
-                self.add_button(x0, y0, x1, y1, t!("全軍・防衛", "All: defend", "全军・防卫"), t!("全軍で防衛", "whole army", "全军防守"), 'W' as u32, n_army > 0, Act::AllArmyDefend, t!("全軍事ユニットに領内侵入者の迎撃および城邑への防衛帰還を命じる。", "Order every soldier to intercept intruders and return to defend the cities.", "命令全部军事单位迎击入侵者并返回城邑防守。"));
+                self.add_button(x0, y0, x1, y1, t!("直轄軍・防衛", "Army: defend", "直辖军・防卫"), t!("領内迎撃", "guard cities", "领内迎击"), 'W' as u32, n_army > 0, Act::AllArmyDefend, t!("直轄軍に領内侵入者の迎撃および城邑への防衛帰還を命じる。", "Order the direct army to intercept intruders and return to defend the cities.", "命令直辖军迎击入侵者并返回城邑防守。"));
             } else {
                 let (x0, y0, x1, y1) = pos(i);
                 self.add_button(x0, y0, x1, y1, t!("進軍", "Attack-move", "进军"), t!("攻撃移動", "fight on the way", "攻击移动"), 'A' as u32, true, Act::AttackMove, t!("クリックした地点へ、途中の敵と戦いながら進む。", "March to the clicked point, fighting enemies on the way.", "向点击的地点进军，沿途与敌交战。"));
@@ -4353,7 +4388,7 @@ impl Game {
                     self.add_button(x0, y0, x1, y1, t!("全民を選択", "All workers", "选择全民"), &tf!("全{}体", "all {}", "全{}名", n_workers), 'G' as u32, n_workers > 0, Act::SelectAllWorkers, t!("自国のすべての民を選択する。", "Select all your workers.", "选择我国全部民。"));
                 }
                 let (x0, y0, x1, y1) = pos(8);
-                self.add_button(x0, y0, x1, y1, t!("全軍を選択", "All soldiers", "选择全军"), &tf!("全{}体", "all {}", "全{}个", n_army), 'V' as u32, n_army > 0, Act::SelectAllMilitary, t!("自国のすべての軍事ユニットを選択する。", "Select all your soldiers.", "选择我国全部军事单位。"));
+                self.add_button(x0, y0, x1, y1, t!("直轄軍を選択", "Direct army", "选择直辖军"), &tf!("全{}体", "all {}", "全{}个", n_army), 'V' as u32, n_army > 0, Act::SelectAllMilitary, t!("すべての直轄軍を選択する。", "Select all troops under your direct control.", "选择全部直辖军。"));
             }
         } else if let Some(&bh) = self.sel_b.first() {
             let b = self.world.bld(bh).unwrap();
@@ -4443,12 +4478,12 @@ impl Game {
             let (x0, y0, x1, y1) = pos(4);
             self.add_button(x0, y0, x1, y1, t!("全民を選択", "All workers", "选择全民"), &tf!("全{}体", "all {}", "全{}名", n_workers), 'G' as u32, n_workers > 0, Act::SelectAllWorkers, t!("自国のすべての民を選択する（建設や一斉移動を行えます）。", "Select all your workers (to build or move them together).", "选择我国全部民（可进行建造或统一移动）。"));
             let (x0, y0, x1, y1) = pos(5);
-            self.add_button(x0, y0, x1, y1, t!("全軍を選択", "All soldiers", "选择全军"), &tf!("全{}体", "all {}", "全{}个", n_army), 'V' as u32, n_army > 0, Act::SelectAllMilitary, t!("自国のすべての軍事ユニットを選択する。", "Select all your soldiers.", "选择我国全部军事单位。"));
+            self.add_button(x0, y0, x1, y1, t!("直轄軍を選択", "Direct army", "选择直辖军"), &tf!("全{}体", "all {}", "全{}个", n_army), 'V' as u32, n_army > 0, Act::SelectAllMilitary, t!("すべての直轄軍を選択する。", "Select all troops under your direct control.", "选择全部直辖军。"));
 
             let (x0, y0, x1, y1) = pos(6);
-            self.add_button(x0, y0, x1, y1, t!("全軍・進撃", "All: attack", "全军・进击"), t!("敵城・目標へ", "enemy cities", "敌城・目标"), 'A' as u32, n_army > 0, Act::AllArmyAttack, t!("全軍事ユニットを選択し、交戦国の最寄り城邑・敵部隊へ総進撃（または地図クリックで進軍先指定）する。", "Select every soldier and advance on the nearest enemy city and armies (or click the map to choose where).", "选择全部军事单位，向交战国最近的城邑、敌军总攻（或点击地图指定目标）。"));
+            self.add_button(x0, y0, x1, y1, t!("直轄軍・進撃", "Army: attack", "直辖军・进击"), t!("敵城・目標へ", "enemy cities", "敌城・目标"), 'A' as u32, n_army > 0, Act::AllArmyAttack, t!("直轄軍を選択し、交戦国の最寄り城邑・敵部隊へ総進撃（または地図クリックで進軍先指定）する。", "Select the direct army and advance on the nearest enemy city and armies (or click the map to choose where).", "选择直辖军，向交战国最近的城邑、敌军总攻（或点击地图指定目标）。"));
             let (x0, y0, x1, y1) = pos(7);
-            self.add_button(x0, y0, x1, y1, t!("全軍・防衛", "All: defend", "全军・防卫"), t!("領内迎撃・帰還", "guard cities", "领内迎击・归还"), 'D' as u32, n_army > 0, Act::AllArmyDefend, t!("全軍事ユニットに、領内の侵入者の迎撃または自国城邑への防衛帰還を命じる。", "Order every soldier to intercept intruders or return to defend your cities.", "命令全部军事单位迎击入侵者或返回己方城邑防守。"));
+            self.add_button(x0, y0, x1, y1, t!("直轄軍・防衛", "Army: defend", "直辖军・防卫"), t!("領内迎撃・帰還", "guard cities", "领内迎击・归还"), 'D' as u32, n_army > 0, Act::AllArmyDefend, t!("直轄軍に、領内の侵入者の迎撃または自国城邑への防衛帰還を命じる。", "Order the direct army to intercept intruders or return to defend your cities.", "命令直辖军迎击入侵者或返回己方城邑防守。"));
             let (x0, y0, x1, y1) = pos(8);
             self.add_button(x0, y0, x1, y1, t!("全軍・訓練", "All: train", "全军・训练"), t!("能力+0.5", "power +0.5", "能力+0.5"), 'R' as u32, n_trainable > 0, Act::AllArmyUpgrade, t!("自国領内の軍事ユニットを、能力の低い順に資源が続く限り一斉に訓練する。", "Train the soldiers in your territory, weakest first, as far as resources last.", "按能力由低到高，在资源允许范围内一并训练己方领土内的军事单位。"));
         }
@@ -4589,9 +4624,9 @@ impl Game {
         self.add_button(x0 + pw - 90.0, y0 + 10.0, x0 + pw - 14.0, y0 + 40.0, t!("閉じる", "Close", "关闭"), "", 0, true, Act::CloseOverlay, "");
         self.art.draw_inset_box(&self.gfx, x0 + 14.0, y0 + 46.0, x0 + pw - 14.0, y0 + ph - 14.0);
         let text = t!(
-            "■ 目的　1294年（クビライの死の年）までにユーラシアを統一せよ。始まりは1115年（金の建国）。時間は全ての国で共通に流れ（群雄割拠の時代は1年＝24秒、1206年の大モンゴル国の成立からは時間がゆっくり流れ1年＝48秒）、どの国も同じ時代補正を受ける。\n\n■ 資源　糧（田を耕す）・木（森を伐採）・鉄（鉱山を採掘）。民が集めて都・邑へ運ぶ。城邑からも少しずつ税収がある。\n\n■ ユニット　動かせる数には上限がある（城邑の数で増える）。その代わり「訓練／教化」で一体ごとの能力を高められる（時代ごとに上限あり。費用は糧・木・鉄のうち蓄えの多いものから優先して払う）。軍事ユニットは存在するだけで糧を消費する（維持費）。糧が尽きると兵は弱っていく。兵を解散して民に、民を徴兵して歩兵にできるが、能力は2/3に目減りする。\n　歩兵（槍）＞騎兵＞弓兵＞歩兵 の相性がある。騎射兵（モンゴルの騎射兵・日本の騎馬武者・マムルークなど）は騎兵でありながら遠くから射る。\n■ 国ごとの兵種　作れる兵は国によって違う（モンゴルのケシク、宋の火槍兵・神臂弓兵、金の鉄浮屠、西夏の潑喜、日本の武士・騎馬武者、エジプトのマムルーク、ビザンツのヴァリャーグ親衛隊、ポーランド・ハンガリーの騎士など）。兵営のボタンにマウスを重ねると強さが分かる。\n■ 服属　他国が築いた城邑を攻め落として領すると、その国が服属したことになり、その国の兵も兵営で作れる（ボタンの名前に＊が付く）。高麗・宋・南宋・日本の城邑を領すれば、船も造れる。\n■ 船と海　海を渡るには船が要る。船を造れるのは日本・高麗・宋・南宋だけ（またはそれらの城邑を服属させた国）。民で「港」を海辺に建て、港で船を造る。海の向こうへ移動・攻撃を命じるだけで、兵は近くの岸で待ち、手の空いた船が自動で往復して運ぶ（1隻に6人）。陸続きでも、海を回ったほうがずっと早ければ船を使う。自分で乗せるときは、兵を選んで船を右クリックすると乗り込む（兵と船をいくつか一緒に選んで船を右クリックするか「まとめて乗船」を押すと、空きのある船に分かれて乗る）。船を選んで陸を右クリックすると、その近くの岸へ向かって兵を降ろす（「上陸」ボタンでいまの岸に降ろす）。船は遠くから矢を射て戦い、沈むと乗っていた兵も失われる。日本の近海では神風（1274年・1281年）に注意。\n■ 邑の破壊　自国の邑（都以外）を選ぶと「邑を焼き払う」で破壊でき、戦利品（糧・木・鉄）を得る。他国が築いた邑ほど多く得られるが、領土と人口上限は減り、周りの国の警戒も高まる。モンゴルなどの遊牧国家は、攻め落とした邑を焼き払うことがある。\n\n■ 外交　F2で外交画面。宣戦しないと他国を攻撃できない。城邑を攻め落とすと自国のものになる。全ての城邑を失った国は滅亡する。\n■ 和睦の申し入れ　交戦国からの和睦の申し入れには「受諾（Y）」か「拒否（N）」で答える。答えるまで時間は止まる。\n■ 反〇〇同盟　国境を接する国（領土が接するか、城邑が近い国）が結ぶ同盟で、15年間ともに攻めてくる。群雄割拠の時代は、宣戦や攻略を繰り返して「隣国の警戒」が100に達した国が狙われる。大モンゴル国の時代は、突出して強くなった国が狙われる（たとえば反モンゴル同盟）。海の向こうの国は、船を造れる場合だけ加わる。\n■ 滅亡と人口上限　国が滅ぶと、その国の民・兵の上限が生き残った国に分けられる（攻め滅ぼした国が優先）。服属（併合）した国の上限はそのまま引き継ぐ。\n■ 要塞　民だけを選ぶと「要塞（R）」で築ける（糧300・木400・鉄300）。近づく敵兵を射る（射程9）。数は「1＋城邑の数÷2」まで（最大6）。\n\n■ 史実の出来事　史実の年になると、英雄・名将・名君が現れて国を強くし、反乱や簒奪で兵や蓄えを失い君主家が変わる。宋は初めは世界一の富強国だが、1127年の靖康の変で北を金に奪われて南宋となり、やがてモンゴルに追い詰められる。モンゴルは初めは小さな部族連合だが、テムジンの登場（1189年）、タタル・ケレイト・ナイマン・メルキトの服属、チンギス・カンの即位（1206年）で強大になる。その国が滅んでいれば起こらない。記録は「史記」（F3）で見られる。\n■ テングリの降臨　1294年までにユーラシアを統一できなければ、永遠の蒼き天（テングリ）がモンゴルに降臨する（モンゴルが滅んでいてもカラコルムに蘇る）。天の軍には抗えず、10年のうちにユーラシアはモンゴルに統一され、ゲームは終わる。\n■ 英霊モード（タイトル画面で選ぶ。既定はオフ）　民を選んで「英霊召喚」（H）を押すと、選んだ民を生贄に捧げて、モンゴル帝国の時代に各国に実在した将軍・帝王（チンギス・カン、スブタイ、岳飛、北条時宗、源義経、サラディン、バイバルス、アレクサンドル・ネフスキーなど）の英霊を国を超えて呼べる。英霊の能力は生贄の能力の合計の1.1〜3.0倍。一国が同時に従えられる英霊は一体だけで、同じ英霊は二国に現れない。他国も召喚する。英霊だけが天の兵を傷つけられ、英霊の近くの城邑は天の軍にも奪われない。降臨から10年後、自国の版図が天のモンゴルより広ければ勝利。\n■ 国の特徴　国ごとに史実に基づく特徴がある（タイトル画面と史記で確認できる）。アッバース朝は1258年までは滅びない（最後の城邑を落とされても攻め手は兵を引く）。\n■ 交易（F4）　国に属さない商人が諸国を巡り、生産力の高い国ほど多く集まる。商人は領内を通るだけで税（銭）を納める。税率は軽いほど商人が集まる。銭は市場で糧・木・鉄に換えられる。遠方の商人は海の道（江南・華南）・インドの道・地中海の道・琥珀の道（バルト）の先の地域にだけ来て、多くの税を落とす。\n■ 山岳民・遊牧民　オイラト・キルギス・トルクメン・ニザール派・ベドウィン・リトアニアなどは国ではない。守りの薄い国へ略奪に来たり、商いに来たりする。交易画面から銭で傭兵に雇え、雇った部族はその間その国を襲わない。\n■ 指揮中は時が止まる　自国の部隊を選ぶと時間が止まり、命令を出すと（または選択を解くと）再び進む。\n■ 戦場の霧　自国の民・兵・建物の周囲しか見えない。一度見た土地は暗く残る。諸国の都の所在だけは初めから分かっている。ユニットを選択して「探索」（X）を押すと、手分けして未踏の地を調べる。\n\n■ 操作\n軍事ユニットを2体以上選択し、「軍団」（J）から編成。軍団番号で呼び出し、Aで進軍先を指定、Dで領内の迎撃・防衛集結を命じる。\n　左クリック：選択　ドラッグ：範囲選択　ダブルクリック：同種を全選択（完成済みの兵営も画面内で一括選択・生産）　Shift：追加選択\n　右クリック：移動／攻撃／採集（森・鉱山・田）／建設の手伝い／乗船（兵で船を）／上陸（船で陸を）　建物選択中の右クリック：集合地点\n　A：進軍（攻撃移動）　S：停止　T：訓練・教化　C：兵⇔民の転換（船は上陸）　Q/W/E…：建設・訓練\n　Ctrl を押しながら建物を置く：建設の予約（続けて置ける）\n　Ctrl+数字：部隊登録　数字：部隊呼び出し　.：待機中の民　Home：国都へ\n　ホイール：拡大縮小　中ボタンドラッグ・矢印キー・画面端：スクロール　ミニマップクリック：移動\n　Space：一時停止　＋／－：速度　Esc：告知を閉じる・取り消し　F5：記録（セーブ・ロード）　F11：全画面　Ctrl＋＋／Ctrl＋−：文字の大きさ",
-            "■ Goal  Unify Eurasia by 1294, the year Kublai dies. The game begins in 1115 with the founding of the Jin. Time flows the same for every state (in the age of rival powers 1 year = 24 s; from the founding of the Great Mongol State in 1206 time slows to 1 year = 48 s), and every state gets the same era bonus.\n\n■ Resources  Food (farm fields), wood (cut forests), iron (mine). Workers carry them to the capital or a town. Cities also pay a little tax.\n\n■ Units  The number you can field is limited (more cities raise it). Instead, Train / Educate raises each unit's power (capped per era; the cost is paid mostly from whichever of food, wood and iron you have most of). Soldiers eat food just by existing (upkeep); without food they weaken. Soldiers can be disbanded into workers and workers drafted as infantry, but power drops to 2/3.\n  Counters: infantry (spears) > cavalry > archers > infantry. Horse archers (Mongol horse archers, Japanese mounted samurai, Mamluks...) are cavalry that shoot from range.\n■ National units  Each state fields different troops (the Mongol Keshig, Song fire lances and divine-arm crossbows, Jin iron pagoda cavalry, the Xia camel catapults, Japanese samurai, Egyptian Mamluks, the Byzantine Varangian Guard, Polish and Hungarian knights...). Hover over a barracks button to see a unit's strength.\n■ Subject states  Take and hold a city founded by another state and that state becomes your subject: its units can be trained at your barracks too (marked with *). Hold a city of Goryeo, Song, the Southern Song or Japan and you can build ships as well.\n■ Ships and the sea  Crossing the sea needs ships, and only Japan, Goryeo, Song and the Southern Song can build them (or states holding one of their cities). Build a Harbor on the coast with workers and build ships there. Just order troops to move or attack across the sea: they wait on the nearest shore and free ships automatically ferry them back and forth (6 per ship). Even over land, they take ships when going round by sea is much faster. To load them yourself, select troops and right-click a ship (select several troops and ships together and right-click a ship, or press Board all, to spread them over the ships with room). Select a ship and right-click land to sail to the nearest shore and land the troops (or press Land troops to land them where you are). Ships fight with arrows from range; if a ship sinks, the troops aboard are lost. Beware the divine wind off Japan (1274 and 1281).\n■ Razing towns  Select one of your towns (not the capital) and press Raze town to destroy it for spoils (food, wood, iron). Towns founded by other states yield more, but you lose the territory and population limit, and your neighbours grow wary. Steppe powers such as the Mongols sometimes raze the towns they take.\n\n■ Diplomacy  F2 opens Diplomacy. You must declare war before attacking. Capture a city and it becomes yours. A state that loses all its cities falls.\n■ Peace offers  When an enemy offers peace, answer Accept (Y) or Refuse (N). Time stops until you answer.\n■ Anti-X League  An alliance of the states bordering a country (sharing a border or with cities nearby), who attack it together for 15 years. In the age of rival powers it targets a state whose repeated wars and conquests push its neighbours' alarm to 100; in the Great Mongol State era it targets a state grown far stronger than the rest (for example, an Anti-Mongol League). States across the sea join only if they can build ships.\n■ Fallen states  When a state falls, its population allowance is shared among the survivors, the conqueror first. A state that submits (is annexed) passes its allowance to its overlord.\n■ Forts  With only workers selected, press Fort (R) to build one (food 300, wood 400, iron 300). It shoots enemy soldiers that come near (range 9). You may have 1 + cities ÷ 2 of them (6 at most).\n\n■ Historical events  In the right year heroes, generals and great rulers appear and strengthen their state, while revolts and usurpations cost soldiers and stores and change the ruling house. The Song begin as the richest state in the world, but in 1127 the Jingkang Incident gives the north to the Jin and leaves the Southern Song, who are later driven to the wall by the Mongols. The Mongols begin as a small tribal league, but grow mighty with the rise of Temüjin (1189), the submission of the Tatars, Keraits, Naimans and Merkits, and the enthronement of Genghis Khan (1206). Events of fallen states do not happen. See the records in the Annals (F3).\n■ Descent of Tengri  If Eurasia is not united by 1294, the Eternal Blue Sky (Tengri) descends upon the Mongols (they return at Karakorum even if destroyed). None can resist the army of Heaven; within 10 years Eurasia is united under the Mongols and the game ends.\n■ Heroic Spirits mode (chosen on the title screen, off by default)  Select workers and press Summon Spirit (H) to sacrifice them and summon the spirit of a real general or ruler of the Mongol age (Genghis Khan, Subutai, Yue Fei, Hōjō Tokimune, Minamoto no Yoshitsune, Saladin, Baybars, Alexander Nevsky...) across state lines. A spirit has 1.1–3.0 times the total power of the sacrifice. Each state may have one spirit at a time, and a spirit never appears for two states. Other states summon too. Only spirits can harm Heaven's soldiers, and cities near a spirit cannot be taken by Heaven's army. If your territory is larger than Heaven's Mongols 10 years after the Descent, you win.\n■ National traits  Each state has historical traits (see the title screen and the Annals). The Abbasid Caliphate cannot fall before 1258 (an attacker withdraws from its last city).\n■ Trade (F4)  Merchants who belong to no state travel the land and gather in states with high production. They pay tax (coin) just by passing through your land. Lighter taxes draw more merchants. Coin buys food, wood and iron at the market. Foreign merchants come only to the lands at the end of the Maritime Road (southern China), the India Road, the Mediterranean Road and the Amber Road (Baltic) and pay a lot of tax.\n■ Hill and steppe peoples  The Oirats, Kyrgyz, Turkmens, Nizaris, Bedouin, Lithuanians and others are not states. They raid weakly defended states or come to trade. Hire them as mercenaries with coin on the Trade screen; while hired they will not attack you.\n■ Time stops while commanding  Selecting your own units stops time; it resumes when you give an order or clear the selection.\n■ Fog of war  You see only around your own workers, soldiers and buildings. Land you have seen stays dimly visible. The capitals of all states are known from the start. Select units and press Explore (X) to scout different areas of unexplored land.\n\n■ Controls\nSelect at least two military units and open Corps (J) to form a corps. Recall it by its button, then press A and pick an advance destination, or press D to intercept intruders or rally for defense.\n  Left click: select   Drag: box select   Double click: select all of a type (completed barracks on screen can train together)   Shift: add to selection\n  Right click: move / attack / gather (forest, mine, field) / help build / board (troops on a ship) / land (ship on land)   Right click with a building selected: rally point\n  A: attack-move   S: stop   T: train / educate   C: convert soldier ⇔ worker (ships: land troops)   Q/W/E...: build / train\n  Hold Ctrl while placing buildings: reserve builds (keep placing)\n  Ctrl+number: save group   Number: recall group   .: idle worker   Home: go to capital\n  Wheel: zoom   Middle drag / arrow keys / screen edge: scroll   Minimap click: jump\n  Space: pause   + / -: speed   Esc: close notice / cancel   F5: save / load   F11: fullscreen   Ctrl++ / Ctrl+−: text size",
-            "■ 目标　在1294年（忽必烈去世之年）之前统一欧亚。游戏始于1115年（金国建立）。时间对所有国家同样流逝（群雄割据时代1年＝24秒，1206年大蒙古国成立后时间放慢为1年＝48秒），各国享有相同的时代加成。\n\n■ 资源　粮（耕田）、木（伐木）、铁（采矿）。由民采集并运往都、邑。城邑也会缴纳少量税收。\n\n■ 单位　可指挥的数量有上限（随城邑数增加）。作为补偿，可通过“训练／教化”提升每个单位的能力（各时代有上限。费用优先从粮、木、铁中储量较多者支付）。军事单位只要存在就会消耗粮（维持费），粮尽则士兵逐渐衰弱。士兵可解散为民，民可征为步兵，但能力降为2/3。\n　相克关系：步兵（长枪）＞骑兵＞弓兵＞步兵。骑射兵（蒙古骑射兵、日本骑马武士、马穆鲁克等）虽是骑兵却能远程射击。\n■ 各国兵种　各国可训练的兵种不同（蒙古怯薛、宋的火枪兵与神臂弓兵、金的铁浮屠、西夏的泼喜、日本武士与骑马武士、埃及马穆鲁克、拜占庭瓦兰吉卫队、波兰与匈牙利骑士等）。将鼠标移到兵营按钮上即可查看强弱。\n■ 臣属　攻下并占有他国所筑的城邑，该国即成为臣属，其兵种也可在兵营训练（名称带＊）。占有高丽、宋、南宋、日本的城邑后，也能造船。\n■ 船与海　渡海需要船。只有日本、高丽、宋、南宋能造船（或占有其城邑的国家）。用民在海边建“港口”，在港口造船。只要命令士兵向海对面移动或进攻，士兵就会在最近的岸边等候，空闲的船只会自动往返运送（每船6人）。即使陆路相通，若绕海路快得多也会乘船。若要手动装载，选中士兵后右键点击船即可登船（同时选中多名士兵与多艘船后右键点击船，或按“全部登船”，士兵会分别登上有空位的船）。选中船后右键点击陆地，船会驶往附近岸边并让士兵登陆（按“登陆”可在当前岸边卸下）。船以弓箭远程作战，沉没时船上士兵一并损失。在日本近海要当心神风（1274年、1281年）。\n■ 焚毁城邑　选中己方的邑（都城除外）后可按“焚毁此邑”将其摧毁并获得战利品（粮、木、铁）。他国所筑之邑所得更多，但会失去领土与人口上限，周边各国的警戒也会上升。蒙古等游牧国家有时会焚毁攻下的城邑。\n\n■ 外交　按 F2 打开外交画面。不宣战就不能攻击他国。攻下城邑即归我方所有。失去全部城邑的国家灭亡。\n■ 议和请求　交战国提出议和时，以“接受（Y）”或“拒绝（N）”回应。回应之前时间停止。\n■ 反〇〇同盟　由与某国接壤（领土相接或城邑相近）的国家结成的同盟，在15年内共同进攻。群雄割据时代，频繁宣战或攻城使“邻国警戒”达到100的国家会成为目标；大蒙古国时代，一枝独秀的强国会成为目标（例如反蒙古同盟）。隔海的国家只有能造船时才会加入。\n■ 灭亡与人口上限　国家灭亡时，其民与兵的上限会分给存活的国家，攻灭者优先。臣服（被兼并）的国家的上限由宗主国继承。\n■ 要塞　只选中民时，可用“要塞（R）”修筑（粮300・木400・铁300）。射击靠近的敌兵（射程9）。数量上限为“1＋城邑数÷2”（最多6）。\n\n■ 史实事件　到了史实年份，英雄、名将、明君会出现并增强国力；叛乱与篡位则会损失士兵与储备，君主家随之更替。宋起初是世界最富强的国家，但1127年靖康之变后北方被金夺取，成为南宋，后来又被蒙古逼入绝境。蒙古起初只是小部落联盟，但随着铁木真崛起（1189年）、塔塔儿・克烈・乃蛮・蔑儿乞的臣服以及成吉思汗即位（1206年）而强大起来。若该国已灭亡则不会发生。记录可在“史记”（F3）查看。\n■ 腾格里降临　若未能在1294年之前统一欧亚，长生天（腾格里）将降临于蒙古（即使蒙古已灭亡也会在哈拉和林复活）。天之军不可抗拒，10年之内欧亚将归于蒙古，游戏结束。\n■ 英灵模式（在标题画面选择，默认关闭）　选中民后按“召唤英灵”（H），即可献祭所选的民，跨越国界召唤蒙古帝国时代各国真实将领与帝王（成吉思汗、速不台、岳飞、北条时宗、源义经、萨拉丁、拜巴尔斯、亚历山大・涅夫斯基等）的英灵。英灵能力为祭品能力总和的1.1〜3.0倍。每国同时只能拥有一位英灵，同一英灵不会出现在两国。他国也会召唤。只有英灵能伤及天之兵，英灵附近的城邑也不会被天之军夺走。降临10年后，若我国版图大于天之蒙古即获胜。\n■ 国家特点　各国拥有基于史实的特点（可在标题画面与史记中查看）。阿拔斯朝在1258年之前不会灭亡（即使最后的城邑被攻破，攻方也会撤兵）。\n■ 贸易（F4）　不属于任何国家的商人周游列国，生产力越高的国家聚集越多。商人只要途经领内就会缴税（钱）。税率越轻，商人越多。钱可在市场换成粮、木、铁。远方商人只会来到海上之路（江南・华南）、印度之路、地中海之路、琥珀之路（波罗的海）尽头的地区，并缴纳大量税收。\n■ 山地与游牧民　卫拉特、吉尔吉斯、土库曼、尼扎里派、贝都因、立陶宛等不是国家。他们或来劫掠防守薄弱的国家，或来贸易。可在贸易画面用钱雇其为佣兵，受雇期间不会袭击雇主。\n■ 指挥中时间停止　选中己方单位时时间停止，下达命令（或取消选择）后继续。\n■ 战争迷雾　只能看到己方民、兵、建筑周围。看过的土地会暗淡地保留。各国都城的位置从一开始就已知。选中单位后按“探索”（X），各单位会分头侦察未知区域。\n\n■ 操作\n选中至少两个己方军事单位，从“军团”（J）组建。点击军团编号召回，按 A 指定进军目标，按 D 迎击入侵者或集结防守。\n　左键：选择　拖动：框选　双击：选择全部同类（可选中屏幕内已完工的兵营并批量生产）　Shift：追加选择\n　右键：移动／攻击／采集（森林・矿山・田）／协助建造／登船（士兵点船）／登陆（船点陆地）　选中建筑时右键：集结点\n　A：进军（攻击移动）　S：停止　T：训练・教化　C：兵⇔民转换（船：登陆）　Q/W/E…：建造・训练\n　按住 Ctrl 放置建筑：预约建造（可连续放置）\n　Ctrl+数字：编队　数字：调出编队　.：闲置的民　Home：回国都\n　滚轮：缩放　中键拖动・方向键・画面边缘：滚动　点击小地图：移动\n　Space：暂停　＋／－：速度　Esc：关闭公告・取消　F5：存档（保存・读取）　F11：全屏　Ctrl＋＋／Ctrl＋−：文字大小"
+            "■ 目的　1294年（クビライの死の年）までにユーラシアを統一せよ。始まりは1115年（金の建国）。時間は全ての国で共通に流れ（群雄割拠の時代は1年＝24秒、1206年の大モンゴル国の成立からは時間がゆっくり流れ1年＝48秒）、どの国も同じ時代補正を受ける。\n\n■ 資源　糧（田を耕す）・木（森を伐採）・鉄（鉱山を採掘）。民が集めて都・邑へ運ぶ。城邑からも少しずつ税収がある。\n\n■ ユニット　動かせる数には上限がある（城邑の数で増える）。その代わり「訓練／教化」で一体ごとの能力を高められる（時代ごとに上限あり。費用は糧・木・鉄のうち蓄えの多いものから優先して払う）。軍事ユニットは存在するだけで糧を消費する（維持費）。糧が尽きると兵は弱っていく。兵を解散して民に、民を徴兵して歩兵にできるが、能力は2/3に目減りする。\n　歩兵（槍）＞騎兵＞弓兵＞歩兵 の相性がある。騎射兵（モンゴルの騎射兵・日本の騎馬武者・マムルークなど）は騎兵でありながら遠くから射る。\n■ 国ごとの兵種　作れる兵は国によって違う（モンゴルのケシク、宋の火槍兵・神臂弓兵、金の鉄浮屠、西夏の潑喜、日本の武士・騎馬武者、エジプトのマムルーク、ビザンツのヴァリャーグ親衛隊、ポーランド・ハンガリーの騎士など）。兵営のボタンにマウスを重ねると強さが分かる。\n■ 服属　他国が築いた城邑を攻め落として領すると、その国が服属したことになり、その国の兵も兵営で作れる（ボタンの名前に＊が付く）。高麗・宋・南宋・日本の城邑を領すれば、船も造れる。\n■ 船と海　海を渡るには船が要る。船を造れるのは日本・高麗・宋・南宋だけ（またはそれらの城邑を服属させた国）。民で「港」を海辺に建て、港で船を造る。海の向こうへ移動・攻撃を命じるだけで、兵は近くの岸で待ち、手の空いた船が自動で往復して運ぶ（1隻に6人）。陸続きでも、海を回ったほうがずっと早ければ船を使う。自分で乗せるときは、兵を選んで船を右クリックすると乗り込む（兵と船をいくつか一緒に選んで船を右クリックするか「まとめて乗船」を押すと、空きのある船に分かれて乗る）。船を選んで陸を右クリックすると、その近くの岸へ向かって兵を降ろす（「上陸」ボタンでいまの岸に降ろす）。船は遠くから矢を射て戦い、沈むと乗っていた兵も失われる。日本の近海では神風（1274年・1281年）に注意。\n■ 邑の破壊　自国の邑（都以外）を選ぶと「邑を焼き払う」で破壊でき、戦利品（糧・木・鉄）を得る。他国が築いた邑ほど多く得られるが、領土と人口上限は減り、周りの国の警戒も高まる。モンゴルなどの遊牧国家は、攻め落とした邑を焼き払うことがある。\n\n■ 外交　F2で外交画面。宣戦しないと他国を攻撃できない。城邑を攻め落とすと自国のものになる。全ての城邑を失った国は滅亡する。\n■ 和睦の申し入れ　交戦国からの和睦の申し入れには「受諾（Y）」か「拒否（N）」で答える。答えるまで時間は止まる。\n■ 反〇〇同盟　国境を接する国（領土が接するか、城邑が近い国）が結ぶ同盟で、15年間ともに攻めてくる。群雄割拠の時代は、宣戦や攻略を繰り返して「隣国の警戒」が100に達した国が狙われる。大モンゴル国の時代は、突出して強くなった国が狙われる（たとえば反モンゴル同盟）。海の向こうの国は、船を造れる場合だけ加わる。\n■ 滅亡と人口上限　国が滅ぶと、その国の民・兵の上限が生き残った国に分けられる（攻め滅ぼした国が優先）。服属（併合）した国の上限はそのまま引き継ぐ。\n■ 要塞　民だけを選ぶと「要塞（R）」で築ける（糧300・木400・鉄300）。近づく敵兵を射る（射程9）。数は「1＋城邑の数÷2」まで（最大6）。\n\n■ 史実の出来事　史実の年になると、英雄・名将・名君が現れて国を強くし、反乱や簒奪で兵や蓄えを失い君主家が変わる。宋は初めは世界一の富強国だが、1127年の靖康の変で北を金に奪われて南宋となり、やがてモンゴルに追い詰められる。モンゴルは初めは小さな部族連合だが、テムジンの登場（1189年）、タタル・ケレイト・ナイマン・メルキトの服属、チンギス・カンの即位（1206年）で強大になる。その国が滅んでいれば起こらない。記録は「史記」（F3）で見られる。\n■ テングリの降臨　1294年までにユーラシアを統一できなければ、永遠の蒼き天（テングリ）がモンゴルに降臨する（モンゴルが滅んでいてもカラコルムに蘇る）。天の軍には抗えず、10年のうちにユーラシアはモンゴルに統一され、ゲームは終わる。\n■ 将軍（H）　46名から一国につき3名まで糧と鉄で登用できる。地図で自国の完成済み兵営や港を選び、将軍画面で「施設を割当」を押す。訓練・建造が完了した兵や船は、その時点の割当先の将軍が自動指揮する。「指揮権返還」で施設の割り当てを解除し、配下の部隊を直轄に戻す。固有スキルの発動や、伝令から報告地点への移動もできる。タイトル画面でテングリ抗戦を有効にすると、将軍配下の兵で天の軍に対抗できる。\n■ 国の特徴　国ごとに史実に基づく特徴がある（タイトル画面と史記で確認できる）。アッバース朝は1258年までは滅びない（最後の城邑を落とされても攻め手は兵を引く）。\n■ 交易（F4）　国に属さない商人が諸国を巡り、生産力の高い国ほど多く集まる。商人は領内を通るだけで税（銭）を納める。税率は軽いほど商人が集まる。銭は市場で糧・木・鉄に換えられる。遠方の商人は海の道（江南・華南）・インドの道・地中海の道・琥珀の道（バルト）の先の地域にだけ来て、多くの税を落とす。\n■ 山岳民・遊牧民　オイラト・キルギス・トルクメン・ニザール派・ベドウィン・リトアニアなどは国ではない。守りの薄い国へ略奪に来たり、商いに来たりする。交易画面から銭で傭兵に雇え、雇った部族はその間その国を襲わない。\n■ 指揮中は時が止まる　自国の部隊を選ぶと時間が止まり、命令を出すと（または選択を解くと）再び進む。\n■ 戦場の霧　自国の民・兵・建物の周囲しか見えない。一度見た土地は暗く残る。諸国の都の所在だけは初めから分かっている。ユニットを選択して「探索」（X）を押すと、手分けして未踏の地を調べる。\n\n■ 操作\n軍事ユニットを2体以上選択し、「軍団」（J）から編成。軍団番号で呼び出し、Aで進軍先を指定、Dで領内の迎撃・防衛集結を命じる。\n　左クリック：選択　ドラッグ：範囲選択　ダブルクリック：同種を全選択（完成済みの兵営も画面内で一括選択・生産）　Shift：追加選択\n　右クリック：移動／攻撃／採集（森・鉱山・田）／建設の手伝い／乗船（兵で船を）／上陸（船で陸を）　建物選択中の右クリック：集合地点\n　A：進軍（攻撃移動）　S：停止　T：訓練・教化　C：兵⇔民の転換（船は上陸）　Q/W/E…：建設・訓練\n　Ctrl を押しながら建物を置く：建設の予約（続けて置ける）\n　Ctrl+数字：部隊登録　数字：部隊呼び出し　.：待機中の民　Home：国都へ\n　ホイール：拡大縮小　中ボタンドラッグ・矢印キー・画面端：スクロール　ミニマップクリック：移動\n　Space：一時停止　＋／－：速度　Esc：告知を閉じる・取り消し　F5：記録（セーブ・ロード）　F11：全画面　Ctrl＋＋／Ctrl＋−：文字の大きさ",
+            "■ Goal  Unify Eurasia by 1294, the year Kublai dies. The game begins in 1115 with the founding of the Jin. Time flows the same for every state (in the age of rival powers 1 year = 24 s; from the founding of the Great Mongol State in 1206 time slows to 1 year = 48 s), and every state gets the same era bonus.\n\n■ Resources  Food (farm fields), wood (cut forests), iron (mine). Workers carry them to the capital or a town. Cities also pay a little tax.\n\n■ Units  The number you can field is limited (more cities raise it). Instead, Train / Educate raises each unit's power (capped per era; the cost is paid mostly from whichever of food, wood and iron you have most of). Soldiers eat food just by existing (upkeep); without food they weaken. Soldiers can be disbanded into workers and workers drafted as infantry, but power drops to 2/3.\n  Counters: infantry (spears) > cavalry > archers > infantry. Horse archers (Mongol horse archers, Japanese mounted samurai, Mamluks...) are cavalry that shoot from range.\n■ National units  Each state fields different troops (the Mongol Keshig, Song fire lances and divine-arm crossbows, Jin iron pagoda cavalry, the Xia camel catapults, Japanese samurai, Egyptian Mamluks, the Byzantine Varangian Guard, Polish and Hungarian knights...). Hover over a barracks button to see a unit's strength.\n■ Subject states  Take and hold a city founded by another state and that state becomes your subject: its units can be trained at your barracks too (marked with *). Hold a city of Goryeo, Song, the Southern Song or Japan and you can build ships as well.\n■ Ships and the sea  Crossing the sea needs ships, and only Japan, Goryeo, Song and the Southern Song can build them (or states holding one of their cities). Build a Harbor on the coast with workers and build ships there. Just order troops to move or attack across the sea: they wait on the nearest shore and free ships automatically ferry them back and forth (6 per ship). Even over land, they take ships when going round by sea is much faster. To load them yourself, select troops and right-click a ship (select several troops and ships together and right-click a ship, or press Board all, to spread them over the ships with room). Select a ship and right-click land to sail to the nearest shore and land the troops (or press Land troops to land them where you are). Ships fight with arrows from range; if a ship sinks, the troops aboard are lost. Beware the divine wind off Japan (1274 and 1281).\n■ Razing towns  Select one of your towns (not the capital) and press Raze town to destroy it for spoils (food, wood, iron). Towns founded by other states yield more, but you lose the territory and population limit, and your neighbours grow wary. Steppe powers such as the Mongols sometimes raze the towns they take.\n\n■ Diplomacy  F2 opens Diplomacy. You must declare war before attacking. Capture a city and it becomes yours. A state that loses all its cities falls.\n■ Peace offers  When an enemy offers peace, answer Accept (Y) or Refuse (N). Time stops until you answer.\n■ Anti-X League  An alliance of the states bordering a country (sharing a border or with cities nearby), who attack it together for 15 years. In the age of rival powers it targets a state whose repeated wars and conquests push its neighbours' alarm to 100; in the Great Mongol State era it targets a state grown far stronger than the rest (for example, an Anti-Mongol League). States across the sea join only if they can build ships.\n■ Fallen states  When a state falls, its population allowance is shared among the survivors, the conqueror first. A state that submits (is annexed) passes its allowance to its overlord.\n■ Forts  With only workers selected, press Fort (R) to build one (food 300, wood 400, iron 300). It shoots enemy soldiers that come near (range 9). You may have 1 + cities ÷ 2 of them (6 at most).\n\n■ Historical events  In the right year heroes, generals and great rulers appear and strengthen their state, while revolts and usurpations cost soldiers and stores and change the ruling house. The Song begin as the richest state in the world, but in 1127 the Jingkang Incident gives the north to the Jin and leaves the Southern Song, who are later driven to the wall by the Mongols. The Mongols begin as a small tribal league, but grow mighty with the rise of Temüjin (1189), the submission of the Tatars, Keraits, Naimans and Merkits, and the enthronement of Genghis Khan (1206). Events of fallen states do not happen. See the records in the Annals (F3).\n■ Descent of Tengri  If Eurasia is not united by 1294, the Eternal Blue Sky (Tengri) descends upon the Mongols (they return at Karakorum even if destroyed). None can resist the army of Heaven; within 10 years Eurasia is united under the Mongols and the game ends.\n■ Generals (H)  Recruit up to three of 46 commanders using food and iron. Select completed barracks or a harbor on the map, then choose Assign facilities in the Generals panel. Soldiers and ships join the general assigned when production finishes. Recall troops releases the facilities and returns the units to direct control. Use signature skills from the panel and locate reports from the field. With Tengri resistance enabled, troops under generals can fight Heaven’s army.\n■ National traits  Each state has historical traits (see the title screen and the Annals). The Abbasid Caliphate cannot fall before 1258 (an attacker withdraws from its last city).\n■ Trade (F4)  Merchants who belong to no state travel the land and gather in states with high production. They pay tax (coin) just by passing through your land. Lighter taxes draw more merchants. Coin buys food, wood and iron at the market. Foreign merchants come only to the lands at the end of the Maritime Road (southern China), the India Road, the Mediterranean Road and the Amber Road (Baltic) and pay a lot of tax.\n■ Hill and steppe peoples  The Oirats, Kyrgyz, Turkmens, Nizaris, Bedouin, Lithuanians and others are not states. They raid weakly defended states or come to trade. Hire them as mercenaries with coin on the Trade screen; while hired they will not attack you.\n■ Time stops while commanding  Selecting your own units stops time; it resumes when you give an order or clear the selection.\n■ Fog of war  You see only around your own workers, soldiers and buildings. Land you have seen stays dimly visible. The capitals of all states are known from the start. Select units and press Explore (X) to scout different areas of unexplored land.\n\n■ Controls\nSelect at least two military units and open Corps (J) to form a corps. Recall it by its button, then press A and pick an advance destination, or press D to intercept intruders or rally for defense.\n  Left click: select   Drag: box select   Double click: select all of a type (completed barracks on screen can train together)   Shift: add to selection\n  Right click: move / attack / gather (forest, mine, field) / help build / board (troops on a ship) / land (ship on land)   Right click with a building selected: rally point\n  A: attack-move   S: stop   T: train / educate   C: convert soldier ⇔ worker (ships: land troops)   Q/W/E...: build / train\n  Hold Ctrl while placing buildings: reserve builds (keep placing)\n  Ctrl+number: save group   Number: recall group   .: idle worker   Home: go to capital\n  Wheel: zoom   Middle drag / arrow keys / screen edge: scroll   Minimap click: jump\n  Space: pause   + / -: speed   Esc: close notice / cancel   F5: save / load   F11: fullscreen   Ctrl++ / Ctrl+−: text size",
+            "■ 目标　在1294年（忽必烈去世之年）之前统一欧亚。游戏始于1115年（金国建立）。时间对所有国家同样流逝（群雄割据时代1年＝24秒，1206年大蒙古国成立后时间放慢为1年＝48秒），各国享有相同的时代加成。\n\n■ 资源　粮（耕田）、木（伐木）、铁（采矿）。由民采集并运往都、邑。城邑也会缴纳少量税收。\n\n■ 单位　可指挥的数量有上限（随城邑数增加）。作为补偿，可通过“训练／教化”提升每个单位的能力（各时代有上限。费用优先从粮、木、铁中储量较多者支付）。军事单位只要存在就会消耗粮（维持费），粮尽则士兵逐渐衰弱。士兵可解散为民，民可征为步兵，但能力降为2/3。\n　相克关系：步兵（长枪）＞骑兵＞弓兵＞步兵。骑射兵（蒙古骑射兵、日本骑马武士、马穆鲁克等）虽是骑兵却能远程射击。\n■ 各国兵种　各国可训练的兵种不同（蒙古怯薛、宋的火枪兵与神臂弓兵、金的铁浮屠、西夏的泼喜、日本武士与骑马武士、埃及马穆鲁克、拜占庭瓦兰吉卫队、波兰与匈牙利骑士等）。将鼠标移到兵营按钮上即可查看强弱。\n■ 臣属　攻下并占有他国所筑的城邑，该国即成为臣属，其兵种也可在兵营训练（名称带＊）。占有高丽、宋、南宋、日本的城邑后，也能造船。\n■ 船与海　渡海需要船。只有日本、高丽、宋、南宋能造船（或占有其城邑的国家）。用民在海边建“港口”，在港口造船。只要命令士兵向海对面移动或进攻，士兵就会在最近的岸边等候，空闲的船只会自动往返运送（每船6人）。即使陆路相通，若绕海路快得多也会乘船。若要手动装载，选中士兵后右键点击船即可登船（同时选中多名士兵与多艘船后右键点击船，或按“全部登船”，士兵会分别登上有空位的船）。选中船后右键点击陆地，船会驶往附近岸边并让士兵登陆（按“登陆”可在当前岸边卸下）。船以弓箭远程作战，沉没时船上士兵一并损失。在日本近海要当心神风（1274年、1281年）。\n■ 焚毁城邑　选中己方的邑（都城除外）后可按“焚毁此邑”将其摧毁并获得战利品（粮、木、铁）。他国所筑之邑所得更多，但会失去领土与人口上限，周边各国的警戒也会上升。蒙古等游牧国家有时会焚毁攻下的城邑。\n\n■ 外交　按 F2 打开外交画面。不宣战就不能攻击他国。攻下城邑即归我方所有。失去全部城邑的国家灭亡。\n■ 议和请求　交战国提出议和时，以“接受（Y）”或“拒绝（N）”回应。回应之前时间停止。\n■ 反〇〇同盟　由与某国接壤（领土相接或城邑相近）的国家结成的同盟，在15年内共同进攻。群雄割据时代，频繁宣战或攻城使“邻国警戒”达到100的国家会成为目标；大蒙古国时代，一枝独秀的强国会成为目标（例如反蒙古同盟）。隔海的国家只有能造船时才会加入。\n■ 灭亡与人口上限　国家灭亡时，其民与兵的上限会分给存活的国家，攻灭者优先。臣服（被兼并）的国家的上限由宗主国继承。\n■ 要塞　只选中民时，可用“要塞（R）”修筑（粮300・木400・铁300）。射击靠近的敌兵（射程9）。数量上限为“1＋城邑数÷2”（最多6）。\n\n■ 史实事件　到了史实年份，英雄、名将、明君会出现并增强国力；叛乱与篡位则会损失士兵与储备，君主家随之更替。宋起初是世界最富强的国家，但1127年靖康之变后北方被金夺取，成为南宋，后来又被蒙古逼入绝境。蒙古起初只是小部落联盟，但随着铁木真崛起（1189年）、塔塔儿・克烈・乃蛮・蔑儿乞的臣服以及成吉思汗即位（1206年）而强大起来。若该国已灭亡则不会发生。记录可在“史记”（F3）查看。\n■ 腾格里降临　若未能在1294年之前统一欧亚，长生天（腾格里）将降临于蒙古（即使蒙古已灭亡也会在哈拉和林复活）。天之军不可抗拒，10年之内欧亚将归于蒙古，游戏结束。\n■ 将领（H）　用粮和铁从46位将领中最多登用3人。在地图上选择已完工的己方兵营或港口，在将领面板中分配设施。生产完成时，士兵和船只自动加入该设施当时所属的将领。收回指挥权可取消设施分配并将部队收回直辖。可在面板发动固有技能，也可从军报跳转到现场。开启抗击腾格里后，将领麾下的部队可以对抗天兵。\n■ 国家特点　各国拥有基于史实的特点（可在标题画面与史记中查看）。阿拔斯朝在1258年之前不会灭亡（即使最后的城邑被攻破，攻方也会撤兵）。\n■ 贸易（F4）　不属于任何国家的商人周游列国，生产力越高的国家聚集越多。商人只要途经领内就会缴税（钱）。税率越轻，商人越多。钱可在市场换成粮、木、铁。远方商人只会来到海上之路（江南・华南）、印度之路、地中海之路、琥珀之路（波罗的海）尽头的地区，并缴纳大量税收。\n■ 山地与游牧民　卫拉特、吉尔吉斯、土库曼、尼扎里派、贝都因、立陶宛等不是国家。他们或来劫掠防守薄弱的国家，或来贸易。可在贸易画面用钱雇其为佣兵，受雇期间不会袭击雇主。\n■ 指挥中时间停止　选中己方单位时时间停止，下达命令（或取消选择）后继续。\n■ 战争迷雾　只能看到己方民、兵、建筑周围。看过的土地会暗淡地保留。各国都城的位置从一开始就已知。选中单位后按“探索”（X），各单位会分头侦察未知区域。\n\n■ 操作\n选中至少两个己方军事单位，从“军团”（J）组建。点击军团编号召回，按 A 指定进军目标，按 D 迎击入侵者或集结防守。\n　左键：选择　拖动：框选　双击：选择全部同类（可选中屏幕内已完工的兵营并批量生产）　Shift：追加选择\n　右键：移动／攻击／采集（森林・矿山・田）／协助建造／登船（士兵点船）／登陆（船点陆地）　选中建筑时右键：集结点\n　A：进军（攻击移动）　S：停止　T：训练・教化　C：兵⇔民转换（船：登陆）　Q/W/E…：建造・训练\n　按住 Ctrl 放置建筑：预约建造（可连续放置）\n　Ctrl+数字：编队　数字：调出编队　.：闲置的民　Home：回国都\n　滚轮：缩放　中键拖动・方向键・画面边缘：滚动　点击小地图：移动\n　Space：暂停　＋／－：速度　Esc：关闭公告・取消　F5：存档（保存・读取）　F11：全屏　Ctrl＋＋／Ctrl＋−：文字大小"
         );
         // 入りきらなければ小さい字にする
         let f = if self.gfx.measure_h(text, Font::Normal, pw - 48.0) > ph - 64.0 { Font::Small } else { Font::Normal };
