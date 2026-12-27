@@ -369,13 +369,17 @@ fn think(w: &mut World, n: usize, a: &mut AiState) {
         diplomacy(w, n, a, soldiers.len());
     }
 
-    // ---- 軍の指揮
+    // ---- 将軍への委任と直轄軍の指揮
+    w.ai_assign_general(n);
+    let soldiers: Vec<_> = soldiers.into_iter().filter(|s| {
+        w.unit(s.0).is_some_and(|u| w.general_of(u).is_none())
+    }).collect();
+    let ships: Vec<_> = ships.into_iter().filter(|s| {
+        w.unit(s.0).is_some_and(|u| w.general_of(u).is_none())
+    }).collect();
     let at_sea = command_navy(w, n, &soldiers, &ships, sea_target);
     let soldiers: Vec<_> = soldiers.into_iter().filter(|s| !at_sea.contains(&s.0)).collect();
     command_army(w, n, a, &soldiers);
-
-    // ---- 英霊召喚（民を生贄にするので最後に）
-    w.ai_summon(n, &mut a.rng);
 }
 
 fn diplomacy(w: &mut World, n: usize, a: &mut AiState, nsold: usize) {

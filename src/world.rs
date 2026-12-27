@@ -10,7 +10,7 @@ mod history;
 mod trade;
 mod traits;
 mod descent;
-mod heroes;
+mod generals;
 mod save;
 mod exploration;
 mod units;
@@ -22,7 +22,7 @@ pub use history::Fx;
 pub use trade::*;
 pub use traits::*;
 pub use descent::*;
-pub use heroes::*;
+pub use generals::*;
 pub use units::*;
 pub use save::SAVE_VERSION;
 pub use crate::lang::{sep, tx};
@@ -32,7 +32,7 @@ pub struct V2 {
     pub x: f32,
     pub y: f32,
 }
-pub fn v2(x: f32, y: f32) -> V2 {
+pub const fn v2(x: f32, y: f32) -> V2 {
     V2 { x, y }
 }
 impl std::ops::Add for V2 {
@@ -315,10 +315,10 @@ pub struct Unit {
     pub tribe: u8,
     /// 傭兵の契約満了年（0=傭兵ではない）
     pub merc_until: f32,
-    /// 天の兵（英霊にしか傷つけられない）
+    /// 天の兵（抗戦時の将軍配下の部隊だけが傷つけられる）
     pub divine: bool,
-    /// 英霊（HEROES の番号、NONE=英霊ではない）
-    pub hero: u8,
+    /// 委任先の将軍の番号。NONE は直轄。
+    pub general: u8,
     /// 建設の予約（今の建設を終えたら順に取りかかる）
     pub build_queue: VecDeque<Handle>,
     /// 船に乗っている兵（船のみ）
@@ -360,6 +360,7 @@ pub struct Building {
     pub queue: VecDeque<u8>,
     pub queue_t: f32,
     pub rally: Option<V2>,
+    pub general: u8,
     pub cooldown: f32,
 }
 
@@ -598,8 +599,10 @@ pub struct World {
     pub descent: Option<Descent>,
     /// 撮影用：プレイヤーの国も AI が動かす
     pub ai_player: bool,
-    /// 英霊モード（ゲーム開始時に選ぶ。既定は無効）
-    pub heroic: bool,
+    /// テングリ降臨後も将軍と抗戦し、版図で勝敗を決める。
+    pub tengri_resistance: bool,
+    pub generals: [GeneralState; GENERALS.len()],
+    generals_next: f32,
     pub time: f32,
     pub ai: Vec<AiState>,
     /// 商人・西域の商人・山岳民と遊牧民
@@ -693,7 +696,9 @@ impl World {
             player_orders: 0,
             descent: None,
             ai_player: false,
-            heroic: false,
+            tengri_resistance: false,
+            generals: [GeneralState::VACANT; GENERALS.len()],
+            generals_next: 0.0,
             time: 0.0,
             ai: Vec::new(),
             trade: Trade::new(&mut Rng::new(seed as u64 * 13 + 5)),
@@ -889,7 +894,7 @@ impl World {
             tribe: NONE,
             merc_until: 0.0,
             divine: false,
-            hero: NONE,
+            general: NONE,
             build_queue: VecDeque::new(),
             cargo: Vec::new(),
             aboard: None,
@@ -1176,6 +1181,7 @@ impl World {
             queue: VecDeque::new(),
             queue_t: 0.0,
             rally: None,
+            general: NONE,
             cooldown: 0.0,
         };
         let h = if let Some(i) = self.free_blds.pop() {
@@ -1567,7 +1573,7 @@ impl World {
                 continue;
             }
             let n = &mut self.nations[u.nation as usize];
-            if u.merc_until > 0.0 || u.divine || u.hero != NONE {
+            if u.merc_until > 0.0 || u.divine {
                 // 傭兵は銭で雇われており、天の兵は天のもの。兵数の上限・維持費の外
                 n.mil_power += u.power * (u.hp / u.max_hp()).max(0.2);
             } else if u.kind.military() {
@@ -1615,6 +1621,10 @@ impl World {
 
     pub fn order_move(&mut self, hs: &[Handle], goal: V2, attack: bool) {
         self.note_player_order(hs);
+        self.move_units(hs, goal, attack);
+    }
+
+    fn move_units(&mut self, hs: &[Handle], goal: V2, attack: bool) {
         let n = hs.len();
         let cols = (n as f32).sqrt().ceil() as i32;
         let mut sea_faster: Option<bool> = None;
@@ -1658,6 +1668,10 @@ impl World {
 
     pub fn order_attack(&mut self, hs: &[Handle], t: Target) {
         self.note_player_order(hs);
+        self.attack_units(hs, t);
+    }
+
+    fn attack_units(&mut self, hs: &[Handle], t: Target) {
         let tp = self.target_info(t).map(|x| x.0);
         let mut sea_faster: Option<bool> = None;
         for &h in hs {
@@ -1865,9 +1879,6 @@ impl World {
         if u.merc_until > 0.0 {
             return Err(t!("傭兵は鍛錬できない", "Mercenaries cannot be trained", "佣兵无法训练"));
         }
-        if u.hero != NONE {
-            return Err(t!("英霊は鍛錬できない", "Heroic spirits cannot be trained", "英灵无法训练"));
-        }
         if u.aboard.is_some() {
             return Err(t!("船の上では鍛錬できない", "Cannot train aboard a ship", "船上无法训练"));
         }
@@ -1896,9 +1907,6 @@ impl World {
         if u.merc_until > 0.0 {
             return Err(t!("傭兵は民にできない", "Mercenaries cannot become workers", "佣兵无法转为民"));
         }
-        if u.hero != NONE {
-            return Err(t!("英霊は民にできない", "Heroic spirits cannot become workers", "英灵无法转为民"));
-        }
         if u.kind.naval() || u.aboard.is_some() {
             return Err(t!("船や船上の兵は民にできない", "Ships and troops aboard cannot become workers", "船与船上士兵无法转为民"));
         }
@@ -1916,6 +1924,7 @@ impl World {
         u.power = (u.power * 2.0 / 3.0).max(0.34);
         u.ut = if to_mil { native_ut(ni, UnitKind::Infantry) } else { UT_WORKER };
         u.kind = udef(u.ut).class;
+        u.general = NONE;
         u.hp = ratio * u.max_hp();
         u.order = Order::Idle;
         u.carry = 0.0;
@@ -2095,15 +2104,15 @@ impl World {
     // ------------------------------------------------------------ 戦闘
     fn damage_unit(&mut self, ti: usize, dmg: f32, attacker: Option<Handle>, an: usize) {
         let killed;
-        // 天の兵を傷つけられるのは英霊だけ
-        let by_hero = attacker.and_then(|h| self.unit(h)).map_or(false, |a| a.hero != NONE);
+        let can_harm_divine = self.tengri_resistance && attacker.and_then(|h| self.unit(h))
+            .is_some_and(|u| self.general_of(u).is_some());
+        let damage_taken = 1.0 - self.general_skill(&self.units[ti], SkillEffect::Armor);
         {
             let u = &mut self.units[ti];
-            if !u.alive || (u.divine && !by_hero) {
+            if !u.alive || (u.divine && !can_harm_divine) {
                 return;
             }
-            // 英霊の一撃は天の兵によく効く
-            u.hp -= if u.divine { dmg * 3.0 } else { dmg };
+            u.hp -= dmg * damage_taken;
             u.flash = 0.15;
             u.last_attacker = attacker;
             killed = u.hp <= 0.0;
@@ -2181,6 +2190,7 @@ impl World {
         {
             let b = &mut self.blds[bi];
             b.nation = an as u8;
+            b.general = NONE;
             b.hp = b.kind.max_hp() * 0.3;
             b.queue.clear();
             b.queue_t = 0.0;
@@ -2242,6 +2252,7 @@ impl World {
             return;
         }
         self.nations[n].alive = false;
+        self.release_generals(n);
         for i in 0..self.units.len() {
             if self.units[i].alive && self.units[i].nation as usize == n {
                 self.kill_unit(i);
@@ -2326,6 +2337,7 @@ impl World {
         self.update_buildings(dt);
         self.rebuild_city_list();
         self.rebuild_grid();
+        self.update_generals();
         for i in 0..self.units.len() {
             if self.units[i].on_map() {
                 self.update_unit(i, dt);
@@ -2396,10 +2408,7 @@ impl World {
             n.aggression = (n.aggression - dt * 2.0 / spy).max(0.0);
         }
         for u in self.units.iter_mut() {
-            if u.alive && u.hero != NONE {
-                // 英霊は傷が癒える
-                u.hp = (u.hp + u.max_hp() * 0.015 * dt).min(u.max_hp());
-            } else if u.alive && u.kind.military() && !u.divine && starving[u.nation as usize] {
+            if u.alive && u.kind.military() && !u.divine && starving[u.nation as usize] {
                 u.hp -= u.max_hp() * 0.01 * dt;
             }
         }
@@ -2441,10 +2450,13 @@ impl World {
                         b.queue_t = 0.0;
                         let (ni, rally) = (b.nation as usize, b.rally);
                         let uh = self.spawn_unit(ni, ut, sp, 1.0);
-                        if let Some(r) = rally {
-                            self.order_move(&[uh], r, true);
-                        } else if k == UnitKind::Worker {
-                            self.auto_gather(uh);
+                        // 将軍の部隊は施設の集合地点に従わない。
+                        if !k.military() || !self.assign_produced_unit(h, uh) {
+                            if let Some(r) = rally {
+                                self.order_move(&[uh], r, true);
+                            } else if k == UnitKind::Worker {
+                                self.auto_gather(uh);
+                            }
                         }
                         if k.military() {
                             self.nations[ni].soldiers += 1;
@@ -2666,7 +2678,7 @@ impl World {
     fn step_towards(&mut self, i: usize, to: V2, dt: f32) {
         let u = &self.units[i];
         let naval = u.kind.naval();
-        let sp = u.def().speed;
+        let sp = u.def().speed * (1.0 + self.general_skill(u, SkillEffect::Speed));
         let (tx, ty) = u.pos.tile();
         let tc = if !Map::inb(tx, ty) {
             1.0
@@ -2871,7 +2883,13 @@ impl World {
                     if self.units[i].cooldown <= 0.0 {
                         self.units[i].cooldown = def.cd;
                         let mods = if ni < NATIONS.len() { self.nations[ni].mil_mul * self.nations[ni].tm.atk[kind as usize] } else { 1.0 };
-                        let atk = def.atk * self.units[i].power * mods * self.rng.range(0.85, 1.15);
+                        let unit = &self.units[i];
+                        let effect = match t {
+                            Target::Unit(_) => SkillEffect::Field,
+                            Target::Bld(_) => SkillEffect::Siege,
+                        };
+                        let command = self.general_training(unit) * (1.0 + self.general_skill(unit, effect));
+                        let atk = def.atk * unit.power * mods * command * self.rng.range(0.85, 1.15);
                         let me = self.uh(i);
                         if def.range > 1.5 {
                             self.shots.push(Shot { a: pos, b: tp, t: 0.3 });
@@ -3427,64 +3445,22 @@ mod tests {
         assert!(matches!(&w.game_over, Some((false, _))));
     }
 
-    /// 英霊：民を生贄に呼び、能力は生贄の合計×倍率。一国一体。天の兵を傷つけられるのは英霊だけ
+    /// テングリ抗戦：降臨から10年後、版図が天のモンゴルより広ければ勝利（モンゴルを滅ぼした場合）
     #[test]
-    fn hero_summon_rules() {
+    fn tengri_resistance_win_by_territory() {
         let mut w = World::new(12345);
-        let qi = SONG;
-        let workers: Vec<Handle> = (0..w.units.len()).filter(|&i| w.units[i].alive && w.units[i].nation as usize == qi && w.units[i].kind == UnitKind::Worker).map(|i| w.uh(i)).collect();
-        assert!(w.summon_hero(qi, 3, &workers).is_err(), "英霊モードでなければ呼べない");
-        w.heroic = true;
-        let (v, p) = w.sacrifice_power(qi, &workers);
-        let before = w.units.iter().filter(|u| u.alive && u.nation as usize == qi && u.kind == UnitKind::Worker).count();
-        let h = w.summon_hero(qi, 3, &workers).expect("召喚できない");
-        let hero = w.unit(h).unwrap();
-        assert_eq!(hero.hero, 3);
-        assert!((hero.power - p * HEROES[3].mult).abs() < 1e-3);
-        let after = w.units.iter().filter(|u| u.alive && u.nation as usize == qi && u.kind == UnitKind::Worker).count();
-        assert_eq!(after, before - v.len(), "生贄の民が残っている");
-        // 一国一体、同じ英霊は二国に現れない
-        let more: Vec<Handle> = (0..w.units.len()).filter(|&i| w.units[i].alive && w.units[i].nation as usize == qi).map(|i| w.uh(i)).collect();
-        assert!(w.can_summon(qi, 5, &more).is_err());
-        let chu = JURCHEN;
-        let cw: Vec<Handle> = (0..w.units.len()).filter(|&i| w.units[i].alive && w.units[i].nation as usize == chu && w.units[i].kind == UnitKind::Worker).map(|i| w.uh(i)).collect();
-        assert!(w.can_summon(chu, 3, &cw).is_err(), "同じ英霊が二国に現れた");
-        assert!(w.can_summon(chu, 4, &cw).is_ok());
-        // 天の兵：普通の兵では傷つかず、英霊なら傷つく
-        let pos = w.unit(h).unwrap().pos;
-        let g = w.spawn_unit(MONGOL, 6, pos, 12.0);
-        w.unit_mut(g).unwrap().divine = true;
-        let gi = g.idx as usize;
-        let hp0 = w.units[gi].hp;
-        let soldier = (0..w.units.len()).find(|&i| w.units[i].alive && w.units[i].nation as usize == chu && w.units[i].kind.military()).unwrap();
-        let sh = w.uh(soldier);
-        w.damage_unit(gi, 100.0, Some(sh), chu);
-        assert_eq!(w.units[gi].hp, hp0);
-        w.damage_unit(gi, 100.0, Some(h), qi);
-        assert!(w.units[gi].hp < hp0);
-        // 英霊の近くの城邑は守られる
-        let cap = w.nations[qi].capital.unwrap().idx as usize;
-        let c = w.blds[cap].center();
-        w.unit_mut(h).unwrap().pos = c;
-        assert!(w.hero_guarded(cap));
-    }
-
-    /// 英霊モード：降臨から10年後、版図が天のモンゴルより広ければ勝利（モンゴルを滅ぼした場合）
-    #[test]
-    fn heroic_win_by_territory() {
-        let mut w = World::new(12345);
-        w.heroic = true;
+        w.tengri_resistance = true;
         w.player = SONG;
         w.era = Era::Empire;
         w.years = END_AD - START_AD;
         w.begin_descent();
-        // 英霊の軍がモンゴルを滅ぼした
+        // 将軍の軍がモンゴルを滅ぼした
         w.eliminate(MONGOL, SONG);
         w.game_over = None;
         w.descent.as_mut().unwrap().start = w.years - DESCENT_YEARS - 0.5;
         w.yearly_descent();
         assert!(matches!(&w.game_over, Some((true, _))), "{:?}", w.game_over);
-        // 英霊モードでなければ、同じ状況でも勝利にはならない
+        // テングリ抗戦でなければ、同じ状況でも勝利にはならない
         let mut w = World::new(12345);
         w.player = SONG;
         w.era = Era::Empire;
@@ -3984,7 +3960,7 @@ mod tests {
         // プレイヤー不在扱い：すべての国を AI が動かす
         w.player = SOUTHERN_SONG;
         w.ai_player = true;
-        w.heroic = std::env::var("SIM_HEROIC").is_ok();
+        w.tengri_resistance = std::env::var("SIM_TENGRI_RESISTANCE").is_ok();
         let t0 = std::time::Instant::now();
         let years = std::env::var("SIM_YEARS").ok().and_then(|s| s.parse().ok()).unwrap_or(560.0f32);
         let mut next_report = 0.0;

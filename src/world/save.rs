@@ -9,7 +9,7 @@ use crate::ai::AiState;
 use crate::save::{RResult, Reader, Writer};
 
 /// 記録形式の版（中身の並びを変えたら上げる）
-pub const SAVE_VERSION: u32 = 1;
+pub const SAVE_VERSION: u32 = 2;
 
 fn bad(what: &str) -> String {
     tf!("記録が壊れている（{}）", "The save is damaged ({})", "存档已损坏（{}）", what)
@@ -326,7 +326,8 @@ impl World {
             w.u8(u.tribe);
             w.f32(u.merc_until);
             w.bool(u.divine);
-            w.u8(u.hero);
+            // 将軍データが末尾にある記録では、この旧英霊欄を委任先として読む。
+            w.u8(u.general);
             w.usize(u.build_queue.len());
             for &h in u.build_queue.iter() {
                 w_h(w, h);
@@ -438,7 +439,7 @@ impl World {
         w.bool(self.protect_player);
         w.u32(self.player_orders);
         w.bool(self.ai_player);
-        w.bool(self.heroic);
+        w.bool(self.tengri_resistance);
         w.bool(self.game_over.is_some());
         if let Some((win, t)) = &self.game_over {
             w.bool(*win);
@@ -532,32 +533,44 @@ impl World {
         w.usize(tr.target_w);
         w.f32(tr.spawn_t);
         w.f32(tr.band_t);
-        // 旧版の記録にも対応するため、植林データは末尾にだけ追加する。
-        if !self.saplings.is_empty() || !self.forestry_regions.is_empty() {
-            w.usize(self.saplings.len());
-            for (&i, &ready_at) in &self.saplings {
-                w.usize(i);
-                w.f32(ready_at);
-            }
+        // 旧版では後続データがなく、空の植林欄を省略していた。
+        w.usize(self.saplings.len());
+        for (&i, &ready_at) in &self.saplings {
+            w.usize(i);
+            w.f32(ready_at);
         }
-        if !self.forestry_regions.is_empty() {
-            w.usize(self.forestry_regions.len());
-            for r in &self.forestry_regions {
-                w.usize(r.nation);
-                w.i32(r.x0);
-                w.i32(r.y0);
-                w.i32(r.x1);
-                w.i32(r.y1);
-            }
-            w.usize(self.managed_saplings.len());
-            for &tile in &self.managed_saplings {
-                w.usize(tile);
-            }
+        w.usize(self.forestry_regions.len());
+        for r in &self.forestry_regions {
+            w.usize(r.nation);
+            w.i32(r.x0);
+            w.i32(r.y0);
+            w.i32(r.x1);
+            w.i32(r.y1);
+        }
+        w.usize(self.managed_saplings.len());
+        for &tile in &self.managed_saplings {
+            w.usize(tile);
+        }
+        w.bytes(b"GEN2");
+        w.f32(self.generals_next);
+        w.usize(self.generals.iter().filter(|g| g.nation != NONE).count());
+        for (id, general) in self.generals.iter().enumerate().filter(|(_, g)| g.nation != NONE) {
+            w.u8(id as u8);
+            w.u8(general.nation);
+            w_v2(w, general.post);
+            w.f32(general.active_until);
+            w.f32(general.ready_at);
+        }
+        let facilities = self.blds.iter().enumerate().filter(|(_, b)| b.alive && b.general != NONE);
+        w.usize(facilities.clone().count());
+        for (i, b) in facilities {
+            w.usize(i);
+            w.u8(b.general);
         }
     }
 
     /// 記録から World を復元する（地図は種から作り直す）
-    pub fn load_from(seed: u32, r: &mut Reader) -> RResult<World> {
+    pub fn load_from(seed: u32, r: &mut Reader, version: u32) -> RResult<World> {
         let mut w = World::new(seed);
         let n = MAP_W * MAP_H;
         // ---- 地図
@@ -617,7 +630,7 @@ impl World {
                 tribe: NONE,
                 merc_until: 0.0,
                 divine: false,
-                hero: NONE,
+                general: NONE,
                 build_queue: std::collections::VecDeque::new(),
                 cargo: Vec::new(),
                 aboard: None,
@@ -643,7 +656,7 @@ impl World {
                 u.tribe = r.u8()?;
                 u.merc_until = r.f32()?;
                 u.divine = r.bool()?;
-                u.hero = r.u8()?;
+                u.general = r.u8()?;
                 let k = r.len(1000)?;
                 for _ in 0..k {
                     u.build_queue.push_back(r_h(r)?);
@@ -678,6 +691,7 @@ impl World {
                 queue: std::collections::VecDeque::new(),
                 queue_t: 0.0,
                 rally: None,
+                general: NONE,
                 cooldown: 0.0,
             };
             if alive {
@@ -803,7 +817,7 @@ impl World {
         w.protect_player = r.bool()?;
         w.player_orders = r.u32()?;
         w.ai_player = r.bool()?;
-        w.heroic = r.bool()?;
+        w.tengri_resistance = r.bool()?;
         w.game_over = if r.bool()? { Some((r.bool()?, r.str()?)) } else { None };
         w.descent = if r.bool()? { Some(Descent { start: r.f32()?, revived: r.bool()?, total: r.usize()?, taken: r.usize()? }) } else { None };
         // ---- 記録・史書
@@ -918,8 +932,6 @@ impl World {
         w.recompute_territory();
         w.refresh_mods();
         w.refresh_traits();
-        w.update_stats();
-        w.rebuild_grid();
         if !r.is_empty() {
             for _ in 0..r.len(n)? {
                 let i = r.usize()?;
@@ -959,6 +971,77 @@ impl World {
                 }
             }
         }
+        if version == 1 {
+            if !r.is_empty() {
+                return Err(bad(t!("将軍データ", "generals", "将领数据")));
+            }
+            // 旧版の英霊は元の兵種の兵に戻し、同じ人物に委任する。
+            let cap = w.power_cap();
+            for u in w.units.iter_mut().filter(|u| u.alive && u.general != NONE) {
+                let id = u.general as usize;
+                let ratio = (u.hp / u.max_hp()).clamp(0.0, 1.0);
+                u.power = u.power.min(cap);
+                u.hp = ratio * u.max_hp();
+                if id >= GENERALS.len() || u.nation as usize >= NATIONS.len()
+                    || w.generals[id].nation != NONE || !u.kind.military() || u.kind.naval() {
+                    u.general = NONE;
+                    continue;
+                }
+                w.generals[id] = GeneralState { nation: u.nation, post: u.pos, ..GeneralState::VACANT };
+            }
+        } else {
+            let general_error = || bad(t!("将軍データ", "generals", "将领数据"));
+            let has_facilities = match r.bytes(4)? {
+                b"GEN1" => false,
+                b"GEN2" => true,
+                _ => return Err(general_error()),
+            };
+            w.generals_next = r.f32()?;
+            if !w.generals_next.is_finite() || w.generals_next < 0.0 {
+                return Err(general_error());
+            }
+            let mut recruited = [0; NATIONS.len()];
+            for _ in 0..r.len(GENERALS.len())? {
+                let id = r.u8()? as usize;
+                let nation = r.u8()? as usize;
+                let post = r_v2(r)?;
+                let active_until = r.f32()?;
+                let ready_at = r.f32()?;
+                if id >= GENERALS.len() || nation >= nn || w.generals[id].nation != NONE
+                    || recruited[nation] >= GENERAL_LIMIT || !post.x.is_finite() || !post.y.is_finite()
+                    || !Map::inb(post.tile().0, post.tile().1)
+                    || !active_until.is_finite() || !ready_at.is_finite() || active_until < 0.0
+                    || ready_at < active_until {
+                    return Err(general_error());
+                }
+                recruited[nation] += 1;
+                w.generals[id] = GeneralState { nation: nation as u8, post, active_until, ready_at, ..GeneralState::VACANT };
+            }
+            for u in w.units.iter().filter(|u| u.alive && u.general != NONE) {
+                let id = u.general as usize;
+                if id >= GENERALS.len() || w.generals[id].nation != u.nation
+                    || !u.kind.military() || u.divine || u.merc_until > 0.0 {
+                    return Err(general_error());
+                }
+            }
+            if has_facilities {
+                for _ in 0..r.len(w.blds.len())? {
+                    let i = r.usize()?;
+                    let id = r.u8()? as usize;
+                    let b = w.blds.get_mut(i).ok_or_else(general_error)?;
+                    if id >= GENERALS.len() || w.generals[id].nation != b.nation
+                        || !b.alive || !b.done() || b.general != NONE || !matches!(b.kind, BKind::Barracks | BKind::Port) {
+                        return Err(general_error());
+                    }
+                    b.general = id as u8;
+                }
+            }
+            if !r.is_empty() {
+                return Err(general_error());
+            }
+        }
+        w.update_stats();
+        w.rebuild_grid();
         Ok(w)
     }
 }
@@ -974,6 +1057,42 @@ mod tests {
             w_order(&mut w, order);
             assert_eq!(r_order(&mut Reader::new(&w.buf), 0).unwrap(), order);
         }
+    }
+
+    #[test]
+    fn generals_roundtrip_and_migrate_legacy_spirit() {
+        let seed = 785;
+        let mut world = World::new(seed);
+        world.nations[MONGOL].res = [1000.0; 3];
+        let capital = world.nations[MONGOL].capital.unwrap();
+        let pos = world.spawn_point(capital).unwrap();
+        let h = world.spawn_unit(MONGOL, UT_HORSE_ARCHER, pos, 10.0);
+        let (x, y) = pos.tile();
+        let barracks = world.spawn_building(MONGOL, BKind::Barracks, x + 3, y, true);
+        world.recruit_general(MONGOL, 0).unwrap();
+        assert_eq!(world.assign_general_facilities(MONGOL, 0, &[barracks]), 1);
+        assert!(world.assign_produced_unit(barracks, h));
+        assert!(world.use_general_skill(MONGOL, 0));
+        world.tengri_resistance = true;
+        let mut writer = Writer::new();
+        world.save_to(&mut writer);
+        let bytes = writer.buf;
+        let loaded = World::load_from(seed, &mut Reader::new(&bytes), SAVE_VERSION).unwrap();
+        assert_eq!(loaded.general_of(loaded.unit(h).unwrap()), Some(0));
+        assert_eq!(loaded.production_general(loaded.bld(barracks).unwrap()), Some(0));
+        assert_eq!(loaded.generals[0].skill_time(loaded.time), (SKILL_DURATION, SKILL_RECHARGE));
+        assert!(!loaded.can_use_general_skill(MONGOL, 0));
+        let marker = bytes.windows(4).rposition(|w| w == b"GEN2").unwrap();
+        // 旧版には将軍セクションも空の植林欄もない。ユニットの一バイトは英霊番号。
+        let legacy = &bytes[..marker - 3];
+        let migrated = World::load_from(seed, &mut Reader::new(legacy), 1).unwrap();
+        let unit = migrated.unit(h).unwrap();
+        assert_eq!(migrated.general_of(unit), Some(0));
+        assert_eq!(unit.power, migrated.power_cap());
+        assert_eq!(unit.hp, unit.max_hp());
+        assert!(migrated.tengri_resistance);
+        assert!(migrated.can_use_general_skill(MONGOL, 0));
+        assert!(World::load_from(seed, &mut Reader::new(legacy), SAVE_VERSION).is_err());
     }
 
 
@@ -993,7 +1112,7 @@ mod tests {
         a.save_to(&mut wr);
         let bytes = wr.buf;
         println!("記録の大きさ {} バイト（ユニット {}・建物 {}）", bytes.len(), a.units.iter().filter(|u| u.alive).count(), a.blds.iter().filter(|b| b.alive).count());
-        let mut b = World::load_from(seed, &mut Reader::new(&bytes)).expect("読み込めない");
+        let mut b = World::load_from(seed, &mut Reader::new(&bytes), SAVE_VERSION).expect("読み込めない");
         // 書き戻すと同じ内容
         let mut wr2 = Writer::new();
         b.save_to(&mut wr2);
@@ -1012,6 +1131,6 @@ mod tests {
         }
         assert!(b.years > a.years);
         // 壊れた記録は読み込みを拒む
-        assert!(World::load_from(seed, &mut Reader::new(&bytes[..bytes.len() / 2])).is_err());
+        assert!(World::load_from(seed, &mut Reader::new(&bytes[..bytes.len() / 2]), SAVE_VERSION).is_err());
     }
 }

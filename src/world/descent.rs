@@ -8,7 +8,7 @@ const QIN: usize = MONGOL;
 pub const DESCENT_YEARS: f32 = 10.0;
 /// カラコルム（モンゴルが蘇る地）
 pub const KARAKORUM: (f32, f32) = (102.8, 47.2);
-/// 天の兵の能力（誰も傷つけられない）
+/// 天の兵の能力
 const DIVINE_POWER: f32 = 12.0;
 /// 同時にいる天の兵の上限
 const DIVINE_MAX: usize = 90;
@@ -50,9 +50,12 @@ impl World {
             self.spawn_divine(c, 8);
         }
         let head = if revived { t!("滅びたモンゴルがカラコルムに蘇り、", "The fallen Mongols rise again at Karakorum, and ", "已灭亡的蒙古在哈拉和林复活，") } else { "" };
-        let text = tf!("1294年、大カアン・クビライは世を去り、天下はなお定まらない。{}永遠の蒼き天（テングリ）がモンゴルに降臨した。天の軍には何者も抗えず、{}年のうちにユーラシアはモンゴルに統一される。", "It is 1294: the Great Khan Kublai is dead and the world is still divided. {}the Eternal Blue Sky (Tengri) has descended upon the Mongols. None can withstand the army of Heaven, and within {} years Eurasia will be united under the Mongols.", "1294年，大汗忽必烈去世，天下仍未平定。{}长生天（腾格里）降临于蒙古。天之军无人可挡，{}年之内欧亚大陆将归于蒙古。",
+        let mut text = tf!("1294年、大カアン・クビライは世を去り、天下はなお定まらない。{}永遠の蒼き天（テングリ）がモンゴルに降臨した。天の軍は{}年をかけてユーラシアの城邑を攻め取る。", "It is 1294: the Great Khan Kublai is dead and the world is still divided. {}the Eternal Blue Sky (Tengri) has descended upon the Mongols. Heaven’s army will overrun Eurasia’s cities in {} years.", "1294年，大汗忽必烈去世，天下仍未平定。{}长生天（腾格里）降临于蒙古。天之军将在{}年内攻占欧亚各地城邑。",
             head, DESCENT_YEARS as i32
         );
+        if self.tengri_resistance {
+            text.push_str(t!(" 将軍の部隊で城邑を守り、最後に天のモンゴルより広い版図を保て。", " Defend your cities with troops under generals and hold more territory than Heaven’s Mongols when time runs out.", " 派将领率领部队守护城邑，最终保有比天之蒙古更广阔的版图。"));
+        }
         self.push_msg(t!("天（テングリ）がモンゴルに降臨した", "Tengri has descended upon the Mongols", "腾格里降临于蒙古").to_string(), [1.0, 0.85, 0.3]);
         self.banner = None;
         self.banner_queue.clear();
@@ -125,15 +128,15 @@ impl World {
             .collect();
         rest.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         let want = if p >= 1.0 { taken + rest.len() } else { ((total as f32 * p).ceil() as usize).max(taken) };
-        // 英霊がモンゴルを滅ぼしていれば、もう攻略は進まない
+        // 抗戦軍がモンゴルを滅ぼしていれば、もう攻略は進まない
         let n = if self.nations[QIN].alive { (want - taken).min(rest.len()) } else { 0 };
-        // 英霊の守る城邑は奪えない
+        // 将軍の部隊が守る城邑は奪えない
         let mut done = 0;
         for &(_, bi) in rest.iter() {
             if done >= n {
                 break;
             }
-            if !self.blds[bi].alive || self.blds[bi].nation as usize == QIN || self.hero_guarded(bi) {
+            if !self.blds[bi].alive || self.blds[bi].nation as usize == QIN || self.general_protects_city(bi) {
                 continue;
             }
             self.capture_city(bi, QIN);
@@ -153,14 +156,14 @@ impl World {
                 self.order_move(&[h], g, true);
             }
         }
-        // 英霊モード：10年後の版図が天のモンゴルより広ければ勝利
-        if p >= 1.0 && self.game_over.is_none() && self.heroic {
+        // テングリ抗戦：10年後の版図が天のモンゴルより広ければ勝利
+        if p >= 1.0 && self.game_over.is_none() && self.tengri_resistance {
             self.recompute_territory();
             self.update_stats();
             let pl = self.player;
             let (mine, god) = (self.nations[pl].tiles, self.nations[QIN].tiles);
             let text = if pl != QIN && self.nations[pl].alive && mine > god {
-                self.game_over = Some((true, tf!("英霊とともに天の軍を退けた！ {} の版図 {} は天のモンゴル {} を上回った", "With the heroic spirits you held off the army of Heaven! {}'s territory of {} exceeds Heaven's Mongols at {}", "与英灵一同击退了天之军！{}的版图{}超过了天之蒙古的{}", tx(self.nations[pl].name), mine, god)));
+                self.game_over = Some((true, tf!("将軍たちとともに天の軍を退けた！ {} の版図 {} は天のモンゴル {} を上回った", "With your generals you held off the army of Heaven! {}'s territory of {} exceeds Heaven's Mongols at {}", "与将领一同击退了天之军！{}的版图{}超过了天之蒙古的{}", tx(self.nations[pl].name), mine, god)));
                 return;
             } else if pl == QIN {
                 t!("天の軍がユーラシアを統一した。モンゴルの覇業は天のものとなった……", "The army of Heaven has united Eurasia. The Mongol conquest now belongs to Tengri...", "天之军统一了欧亚。蒙古的霸业归于长生天……").to_string()

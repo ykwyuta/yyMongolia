@@ -16,7 +16,10 @@ impl Game {
         self.sel
             .iter()
             .copied()
-            .filter(|&h| self.is_corps_member(h))
+            .filter(|&h| {
+                self.is_corps_member(h)
+                    && self.world.unit(h).is_some_and(|u| self.world.general_of(u).is_none())
+            })
             .collect()
     }
 

@@ -14,7 +14,7 @@ A real-time strategy game set in Eurasia from 1115 to 1294. Choose one of 34 sta
 - **Ships**: only Japan, Goryeo, Song and the Southern Song can build ships (or states holding their cities). Build a Harbor on the coast, build ships, right-click a ship with troops to board (6 per ship), right-click land with a ship to go ashore.
 - **Razing**: raze your own towns for spoils.
 - **Rise and fall**: the Song start as the world's richest state but lose the north in the Jingkang Incident (1127). The Mongols start weak and rise with Temüjin (1189), the submission of the steppe tribes and Genghis Khan's enthronement (1206).
-- **Heroic Spirits mode**: summon spirits of real generals and rulers such as Genghis Khan, Hōjō Tokimune, Baybars and Yue Fei.
+- **Generals (H)** let you recruit from 46 commanders including Genghis Khan, Hōjō Tokimune, Baybars and Yue Fei. Assign barracks and harbors to place newly produced soldiers and ships under their command.
 - **Descent of Tengri**: if Eurasia is not united by 1294, the Eternal Blue Sky descends upon the Mongols.
 
 See the in-game Help (F1) and the Tutorial (as the Mongols).

@@ -93,6 +93,7 @@ impl World {
         for i in 0..self.blds.len() {
             if self.blds[i].alive && self.blds[i].nation as usize == target {
                 self.blds[i].nation = by as u8;
+                self.blds[i].general = NONE;
                 self.blds[i].queue.clear();
                 if self.blds[i].kind == BKind::Capital {
                     self.blds[i].kind = BKind::Town;
@@ -103,6 +104,7 @@ impl World {
         for i in 0..self.units.len() {
             if self.units[i].alive && self.units[i].nation as usize == target {
                 self.units[i].nation = by as u8;
+                self.units[i].general = NONE;
                 self.units[i].order = Order::Idle;
                 self.units[i].build_queue.clear();
                 k += 1;
@@ -118,6 +120,7 @@ impl World {
         t.alive = false;
         t.capital = None;
         t.cap_bonus = 0;
+        self.release_generals(target);
         for o in 0..NATIONS.len() {
             self.war[target][o] = false;
             self.war[o][target] = false;
@@ -203,6 +206,11 @@ impl World {
             n.res = [res[0] * 0.5 + 200.0, res[1] * 0.5 + 200.0, res[2] * 0.5 + 100.0];
         }
         self.nations[ss].figures = std::mem::take(&mut self.nations[SONG].figures);
+        for general in self.generals.iter_mut().filter(|g| g.nation as usize == SONG) {
+            general.nation = ss as u8;
+            general.report = None;
+            general.last_order = None;
+        }
         self.nations[ss].cap_bonus = self.nations[SONG].cap_bonus;
         self.nations[ss].tax = self.nations[SONG].tax;
         self.nations[ss].coin = self.nations[SONG].coin;
@@ -216,6 +224,7 @@ impl World {
             }
             if jin && north(self.blds[i].center()) {
                 self.blds[i].nation = JURCHEN as u8;
+                self.blds[i].general = NONE;
                 self.blds[i].queue.clear();
                 if self.blds[i].kind.city() {
                     lost += 1;

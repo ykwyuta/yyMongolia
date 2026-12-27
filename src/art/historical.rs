@@ -16,7 +16,9 @@ const ATLASES: [&[u8]; 10] = [
     include_bytes!("../../assets/period/ainu.bgra"),
 ];
 const EXTRA: &[u8] = include_bytes!("../../assets/period/extra.bgra");
-const HEROES_RAW: &[u8] = include_bytes!("../../assets/period/heroes.bgra");
+const GENERAL_PORTRAITS: &[u8] = include_bytes!("../../assets/period/heroes.bgra");
+const DOCTRINES: &[u8] = include_bytes!("../../assets/generals/doctrines.bgra");
+const PORTRAIT_CELL: usize = 128 * 128 * 4;
 
 /// Nation order is the simulation's NATIONS/ROSTERS order. Architecture follows origin.
 pub fn culture(n: usize) -> usize {
@@ -29,23 +31,25 @@ pub(super) struct PeriodArt {
     normal: Vec<Option<ID2D1Bitmap>>,
     flipped: Vec<Option<ID2D1Bitmap>>,
     fog: Vec<Option<ID2D1Bitmap>>,
-    heroes: Vec<Option<ID2D1Bitmap>>,
-    heroes_flip: Vec<Option<ID2D1Bitmap>>,
+    portraits: Vec<Option<ID2D1Bitmap>>,
+    doctrines: Vec<Option<ID2D1Bitmap>>,
 }
 
 impl PeriodArt {
     pub(super) fn load(&mut self, gfx: &Gfx) {
         self.normal.clear(); self.flipped.clear(); self.fog.clear();
-        self.heroes.clear(); self.heroes_flip.clear();
         for raw in ATLASES.into_iter().flat_map(|a| a.chunks_exact(CELL)).chain(EXTRA.chunks_exact(CELL)) {
             self.normal.push(gfx.create_bitmap(SIZE as u32, SIZE as u32, &load_raw_sprite_bgra(raw, SIZE, false, 1.0)));
             self.flipped.push(gfx.create_bitmap(SIZE as u32, SIZE as u32, &load_raw_sprite_bgra(raw, SIZE, true, 1.0)));
             self.fog.push(gfx.create_bitmap(SIZE as u32, SIZE as u32, &load_raw_sprite_bgra(raw, SIZE, false, 0.52)));
         }
-        for raw in HEROES_RAW.chunks_exact(128 * 128 * 4) {
-            self.heroes.push(gfx.create_bitmap(128, 128, &load_raw_sprite_bgra(raw, 128, false, 1.0)));
-            self.heroes_flip.push(gfx.create_bitmap(128, 128, &load_raw_sprite_bgra(raw, 128, true, 1.0)));
-        }
+        let icons = |atlas: &[u8]| {
+            atlas.chunks_exact(PORTRAIT_CELL)
+                .map(|raw| gfx.create_bitmap(128, 128, &load_raw_sprite_bgra(raw, 128, false, 1.0)))
+                .collect()
+        };
+        self.portraits = icons(GENERAL_PORTRAITS);
+        self.doctrines = icons(DOCTRINES);
     }
     pub(super) fn get(&self, idx: usize, flip: bool, fog: bool) -> Option<&ID2D1Bitmap> {
         (if fog { &self.fog } else if flip { &self.flipped } else { &self.normal }).get(idx).and_then(Option::as_ref)
@@ -74,10 +78,11 @@ impl Art {
         let slot = match kind { BKind::Capital => 6, BKind::Town => 7, BKind::Barracks => 8, BKind::Farm => 9, BKind::Fort => 10, BKind::Port => 11 };
         self.period.get(culture(origin) * 12 + slot, false, fog)
     }
-    /// The hero's homeland determines dress, independently of the summoning nation.
-    pub fn period_hero(&self, hero: usize, flip: bool) -> Option<&ID2D1Bitmap> {
-        if hero >= crate::world::HEROES.len() { return None; }
-        (if flip { &self.period.heroes_flip } else { &self.period.heroes }).get(hero).and_then(Option::as_ref)
+    pub fn general_portrait(&self, id: usize) -> Option<&ID2D1Bitmap> {
+        self.period.portraits.get(id).and_then(Option::as_ref)
+    }
+    pub fn doctrine_icon(&self, doctrine: crate::world::Doctrine) -> Option<&ID2D1Bitmap> {
+        self.period.doctrines.get(doctrine.icon()).and_then(Option::as_ref)
     }
 }
 
@@ -88,7 +93,8 @@ mod tests {
     fn atlas_layout_and_nation_coverage() {
         for a in ATLASES { assert_eq!(a.len(), CELL * 12); }
         assert_eq!(EXTRA.len(), CELL * 8);
-        assert_eq!(HEROES_RAW.len(), crate::world::HEROES.len() * 128 * 128 * 4);
+        assert_eq!(GENERAL_PORTRAITS.len(), crate::world::GENERALS.len() * PORTRAIT_CELL);
+        assert_eq!(DOCTRINES.len(), 4 * PORTRAIT_CELL);
         for n in 0..crate::geo::NATIONS.len() { assert!(culture(n) < ATLASES.len()); }
     }
 }
